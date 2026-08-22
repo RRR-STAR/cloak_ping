@@ -21,8 +21,8 @@ export const SnippetGenerator: React.FC<SnippetGeneratorProps> = ({
   const origin = getPublicAppOrigin();
   const scriptUrl = `${origin}/widget.js`;
 
-  // Generate the public embed script tag with channel ID and active push topic for guaranteed delivery
-  const scriptSnippet = `<script src="${scriptUrl}" data-channel="${channel.channelId}" data-topic="${channel.ntfyTopic || ''}" async></script>`;
+  // Generate the public embed script tag with channel ID
+  const scriptSnippet = `<script src="${scriptUrl}" data-channel="${channel.channelId}" async></script>`;
 
   const htmlExamples = `<!-- 1. Text Link -->
 <a href="#" class="cloakping-trigger">

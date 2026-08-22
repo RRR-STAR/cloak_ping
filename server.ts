@@ -293,9 +293,13 @@ async function startServer() {
       channel = channelsDb.get(channelId);
     }
 
-    // 2. Resolve Target ntfy Topic (priority: explicit snippet topic -> saved Firestore topic -> channel id fallback)
-    const targetTopic = customTopic || channel?.ntfyTopic || (channelId.startsWith('cp_') ? channelId : `cp_${channelId}`);
-    const serverUrl = (channel?.ntfyServer || "https://ntfy.sh").replace(/\/+$/, '');
+    if (!channel) {
+      return res.status(404).json({ error: "Channel not found or inactive." });
+    }
+
+    // 2. Resolve Target ntfy Topic (priority: saved Firestore topic -> channel id fallback)
+    const targetTopic = channel.ntfyTopic || (channelId.startsWith('cp_') ? channelId : `cp_${channelId}`);
+    const serverUrl = (channel.ntfyServer || "https://ntfy.sh").replace(/\/+$/, '');
 
     // Rate Limiting (per channel)
     const now = Date.now();
@@ -360,17 +364,12 @@ async function startServer() {
         ];
       }
 
-      console.log(`[ntfy Dispatch] Posting message to topic "${targetTopic}" via server ${serverUrl}`);
-
-      // Primary attempt: Direct POST to topic endpoint URL
-      const topicEndpoint = `${serverUrl}/${encodeURIComponent(targetTopic)}`;
-      const response = await fetch(topicEndpoint, {
+      console.log(`[ntfy Dispatch] Posting JSON message to ${serverUrl} for topic ${targetTopic}`);
+      
+      const response = await fetch(serverUrl, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          "Title": messageTitle,
-          "Priority": "5",
-          "Tags": "speech_balloon,envelope,lock",
         },
         body: JSON.stringify(ntfyPayload),
       });
@@ -385,27 +384,7 @@ async function startServer() {
           ntfyDetails = { raw: resText };
         }
       } else {
-        console.warn("[ntfy Dispatch Topic Error]", response.status, resText);
-        // Secondary attempt: POST JSON body to root server URL
-        const fallbackRes = await fetch(serverUrl, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify(ntfyPayload),
-        });
-        const fallbackText = await fallbackRes.text();
-        if (fallbackRes.ok) {
-          deliveredToNtfy = true;
-          storedMsg.deliveredToNtfy = true;
-          try {
-            ntfyDetails = JSON.parse(fallbackText);
-          } catch {
-            ntfyDetails = { raw: fallbackText };
-          }
-        } else {
-          console.error("[ntfy Dispatch Root Error]", fallbackRes.status, fallbackText);
-        }
+        console.warn("[ntfy Dispatch Error]", response.status, resText);
       }
     } catch (err: any) {
       console.error("[ntfy Dispatch Exception]:", err.message);
@@ -611,7 +590,6 @@ async function startServer() {
   if (!currentScript) return;
 
   const channelId = currentScript.getAttribute('data-channel');
-  const topicId = currentScript.getAttribute('data-topic') || '';
 
   // Safe origin resolution that will never throw on relative paths
   let serverOrigin = window.location.origin;
@@ -791,7 +769,6 @@ async function startServer() {
     try {
       const payload = {
         channelId: channelId,
-        customTopic: topicId || undefined,
         senderName: (modal.querySelector('#cp-name').value || '').trim(),
         senderEmail: (modal.querySelector('#cp-email').value || '').trim(),
         message: (modal.querySelector('#cp-msg').value || '').trim(),
