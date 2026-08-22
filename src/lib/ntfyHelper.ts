@@ -48,7 +48,7 @@ export async function sendTestNtfyPing(topic: string, serverUrl = 'https://ntfy.
     const res = await fetch(cleanServer + '/' + topic, {
       method: 'POST',
       headers: {
-        'X-Title': '🔔 CloakPing Device Connection Test',
+        'X-Title': 'CloakPing Device Connection Test',
         'X-Priority': '5',
         'X-Tags': 'bell,shield,tada',
       },

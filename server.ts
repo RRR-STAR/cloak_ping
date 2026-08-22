@@ -192,11 +192,13 @@ async function startServer() {
       const ntfyEndpoint = `${serverUrl}/${targetTopic}`;
       const messageBody = `Your phone is linked to push topic "${targetTopic}" for "${channel.channelName}". Push notifications are working!`;
 
+      const encodedTitle = `=?utf-8?B?${Buffer.from("🔔 CloakPing Device Test Alert").toString("base64")}?=`;
+
       console.log(`[ntfy Test Ping] Posting to ${ntfyEndpoint}`);
       const response = await fetch(ntfyEndpoint, {
         method: "POST",
         headers: {
-          "X-Title": "🔔 CloakPing Device Test Alert",
+          "X-Title": encodedTitle,
           "X-Priority": "5",
           "X-Tags": "bell,shield,tada"
         },
@@ -341,14 +343,17 @@ async function startServer() {
           ? `"${storedMsg.message}"\n\n✉️ Reply to: ${email}\n🌐 Page: ${storedMsg.pageUrl}`
           : `"${storedMsg.message}"\n\n🌐 Page: ${storedMsg.pageUrl}`;
 
+      const encodedMessageTitle = `=?utf-8?B?${Buffer.from(messageTitle).toString("base64")}?=`;
+
       const headers: any = {
-        "X-Title": messageTitle,
+        "X-Title": encodedMessageTitle,
         "X-Priority": "5", // Urgent priority for guaranteed sound/vibration
         "X-Tags": "speech_balloon,envelope,lock",
       };
 
       if (email) {
         // ntfy.sh action buttons header format: "view, Label, URL"
+        // Also encode the label if it contains non-ASCII characters, but it doesn't here.
         headers["X-Actions"] = `view, Reply via Email, mailto:${email}?subject=Re: Message from Website`;
       }
 
