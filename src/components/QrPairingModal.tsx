@@ -379,6 +379,18 @@ export const QrPairingModal: React.FC<QrPairingModalProps> = ({
               </>
             )}
           </button>
+
+          {/* Open in ntfy App Button */}
+          <a
+            href={appDeepLink}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="w-full py-2.5 px-3 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 hover:border-emerald-500/50 rounded-xl text-xs font-semibold flex items-center justify-center gap-2 transition shadow-sm"
+            title="Open directly in the ntfy app (requires app installed)"
+          >
+            <ExternalLink className="w-3.5 h-3.5" />
+            <span>Open in ntfy App</span>
+          </a>
         </div>
 
         {/* Right Column: Step-by-Step Instructions & Setup */}

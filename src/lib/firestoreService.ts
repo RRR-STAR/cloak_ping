@@ -237,9 +237,7 @@ export function subscribeToChannelMessages(
   const pathForQuery = `messages (channelId == ${channelId})`;
   const q = query(
     collection(db, "messages"),
-    where("channelId", "==", channelId),
-    orderBy("timestamp", "desc"),
-    limit(50)
+    where("channelId", "==", channelId)
   );
 
   return onSnapshot(q, (snapshot) => {
@@ -247,7 +245,10 @@ export function subscribeToChannelMessages(
     snapshot.forEach((d) => {
       list.push({ id: d.id, ...(d.data() as Omit<VisitorMessage, 'id'>) });
     });
-    callback(list);
+    // Sort client-side by timestamp descending
+    list.sort((a, b) => b.timestamp - a.timestamp);
+    // Limit to 50 client-side
+    callback(list.slice(0, 50));
   }, (err) => {
     console.warn(`Firestore messages realtime subscription fallback for ${pathForQuery}:`, err);
   });

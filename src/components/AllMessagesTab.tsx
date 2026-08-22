@@ -68,10 +68,9 @@ export const AllMessagesTab: React.FC<AllMessagesTabProps> = ({
   };
 
   useEffect(() => {
-    fetchMessages();
-    const interval = setInterval(() => fetchMessages(false), 4000);
+    fetchMessages(false);
 
-    // Also attach Firestore real-time listener if available
+    // Attach Firestore real-time listener
     let unsubscribe: (() => void) | undefined;
     try {
       unsubscribe = subscribeToChannelMessages(channelId, (firestoreMsgs) => {
@@ -80,11 +79,10 @@ export const AllMessagesTab: React.FC<AllMessagesTabProps> = ({
         }
       });
     } catch (e) {
-      // fallback to polling
+      console.warn("Could not subscribe to firestore realtime messages:", e);
     }
 
     return () => {
-      clearInterval(interval);
       if (unsubscribe) unsubscribe();
     };
   }, [channelId]);

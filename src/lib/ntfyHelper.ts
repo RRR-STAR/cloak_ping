@@ -45,20 +45,14 @@ export interface TestPingResult {
 export async function sendTestNtfyPing(topic: string, serverUrl = 'https://ntfy.sh'): Promise<TestPingResult> {
   const cleanServer = serverUrl.replace(/\/+$/, '');
   try {
-    const payload = {
-      topic,
-      title: '🔔 CloakPing Device Connection Test',
-      message: `🎉 Success! Your phone is subscribed to push topic "${topic}". Push notifications are active.`,
-      priority: 5, // Priority 5 = Urgent/Max for loud sound and banner
-      tags: ['bell', 'shield', 'tada'],
-    };
-
-    const res = await fetch(cleanServer, {
+    const res = await fetch(cleanServer + '/' + topic, {
       method: 'POST',
       headers: {
-        'Content-Type': 'application/json',
+        'X-Title': '🔔 CloakPing Device Connection Test',
+        'X-Priority': '5',
+        'X-Tags': 'bell,shield,tada',
       },
-      body: JSON.stringify(payload),
+      body: `🎉 Success! Your phone is subscribed to push topic "${topic}". Push notifications are active.`,
     });
 
     const resText = await res.text();

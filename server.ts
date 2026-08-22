@@ -168,8 +168,9 @@ async function startServer() {
   });
 
   // 4. Confirm Pairing / Device Link status
-  app.post("/api/channels/:channelId/confirm-paired", (req, res) => {
-    const channel = channelsDb.get(req.params.channelId);
+  app.post("/api/channels/:channelId/confirm-paired", async (req, res) => {
+    let channel: any = await getChannelFromFirestore(req.params.channelId);
+    if (!channel) channel = channelsDb.get(req.params.channelId);
     if (!channel) return res.status(404).json({ error: "Channel not found" });
 
     channel.status = "active";
@@ -179,31 +180,27 @@ async function startServer() {
 
   // 5. Send Test Ping to Phone via ntfy (Dispatches high-urgency push with deep diagnostics)
   app.post("/api/channels/:channelId/test-ping", async (req, res) => {
-    const channel = channelsDb.get(req.params.channelId);
+    let channel: any = await getChannelFromFirestore(req.params.channelId);
+    if (!channel) channel = channelsDb.get(req.params.channelId);
     if (!channel) return res.status(404).json({ error: "Channel not found" });
 
     const targetTopic = req.body?.customTopic || channel.ntfyTopic;
     const serverUrl = (req.body?.ntfyServer || channel.ntfyServer || "https://ntfy.sh").replace(/\/+$/, '');
 
     try {
-      // Send JSON payload to ntfy.sh
-      const ntfyEndpoint = `${serverUrl}`;
-      const payload = {
-        topic: targetTopic,
-        title: "🔔 CloakPing Device Test Alert",
-        message: `Your phone is linked to push topic "${targetTopic}" for "${channel.channelName}". Push notifications are working!`,
-        priority: 5, // 5 = Urgent/Max priority on iOS & Android
-        tags: ["bell", "shield", "tada"],
-      };
+      // Send Plain Text payload to ntfy.sh (most reliable for instant pushes)
+      const ntfyEndpoint = `${serverUrl}/${targetTopic}`;
+      const messageBody = `Your phone is linked to push topic "${targetTopic}" for "${channel.channelName}". Push notifications are working!`;
 
-      console.log(`[ntfy Test Ping] Posting to ${ntfyEndpoint} for topic: ${targetTopic}`);
+      console.log(`[ntfy Test Ping] Posting to ${ntfyEndpoint}`);
       const response = await fetch(ntfyEndpoint, {
         method: "POST",
         headers: {
-          "Content-Type": "application/json",
-          "Priority": "urgent"
+          "X-Title": "🔔 CloakPing Device Test Alert",
+          "X-Priority": "5",
+          "X-Tags": "bell,shield,tada"
         },
-        body: JSON.stringify(payload),
+        body: messageBody,
       });
 
       const responseText = await response.text();
@@ -235,10 +232,14 @@ async function startServer() {
         deliveredToNtfy: true,
       };
 
+      // Store in memory queue (legacy fallback)
       const q = messageQueue.get(channel.channelId) || [];
       q.unshift(storedTestMsg);
       if (q.length > 50) q.pop();
       messageQueue.set(channel.channelId, q);
+
+      // Save message persistently to Firestore (so UI can see it)
+      await postMessageToFirestore(storedTestMsg as any);
 
       res.json({ 
         success: true, 
@@ -329,39 +330,33 @@ async function startServer() {
     let deliveredToNtfy = false;
     let ntfyDetails: any = null;
 
-    // Dispatch to ntfy.sh topic via JSON payload
+    // Dispatch to ntfy.sh topic via Plain Text API (Most reliable for immediate push)
     try {
       const serverUrl = (channel.ntfyServer || "https://ntfy.sh").replace(/\/+$/, '');
       const targetTopic = customTopic || channel.ntfyTopic;
+      const ntfyEndpoint = `${serverUrl}/${targetTopic}`;
       
-      const payload: any = {
-        topic: targetTopic,
-        title: `💬 Ping from ${name}`,
-        message: email 
+      const messageTitle = `💬 Ping from ${name}`;
+      const messageBody = email 
           ? `"${storedMsg.message}"\n\n✉️ Reply to: ${email}\n🌐 Page: ${storedMsg.pageUrl}`
-          : `"${storedMsg.message}"\n\n🌐 Page: ${storedMsg.pageUrl}`,
-        priority: 5, // Urgent priority for guaranteed sound/vibration
-        tags: ["speech_balloon", "envelope", "lock"],
+          : `"${storedMsg.message}"\n\n🌐 Page: ${storedMsg.pageUrl}`;
+
+      const headers: any = {
+        "X-Title": messageTitle,
+        "X-Priority": "5", // Urgent priority for guaranteed sound/vibration
+        "X-Tags": "speech_balloon,envelope,lock",
       };
 
       if (email) {
-        payload.actions = [
-          {
-            action: "view",
-            label: "Reply via Email",
-            url: `mailto:${email}?subject=Re: Message from Website`
-          }
-        ];
+        // ntfy.sh action buttons header format: "view, Label, URL"
+        headers["X-Actions"] = `view, Reply via Email, mailto:${email}?subject=Re: Message from Website`;
       }
 
-      console.log(`[ntfy Dispatch] Posting message to ${serverUrl} for topic ${targetTopic}`);
-      const response = await fetch(serverUrl, {
+      console.log(`[ntfy Dispatch] Posting message to ${ntfyEndpoint}`);
+      const response = await fetch(ntfyEndpoint, {
         method: "POST",
-        headers: { 
-          "Content-Type": "application/json",
-          "Priority": "urgent"
-        },
-        body: JSON.stringify(payload),
+        headers,
+        body: messageBody,
       });
 
       const resText = await response.text();
@@ -403,8 +398,9 @@ async function startServer() {
   });
 
   // 8. Fetch Messages for Channel
-  app.get("/api/channels/:channelId/messages", (req, res) => {
-    const channel = channelsDb.get(req.params.channelId);
+  app.get("/api/channels/:channelId/messages", async (req, res) => {
+    let channel: any = await getChannelFromFirestore(req.params.channelId);
+    if (!channel) channel = channelsDb.get(req.params.channelId);
     const messages = messageQueue.get(req.params.channelId) || [];
     res.json({
       messages,
