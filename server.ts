@@ -278,33 +278,33 @@ async function startServer() {
     });
   });
 
-  // 7. Public Dispatch Endpoint (Called by Website Widget or Sandbox)
-  // Receives visitor message -> Dispatches instant Push to ntfy.sh topic
+  // 7. Public Dispatch Endpoint (Called by Website Widget or Embedded Script)
+  // Receives visitor message -> Dispatches instant Push directly to ntfy.sh topic
   app.post("/api/dispatch", async (req, res) => {
-    const { channelId, senderName, senderEmail, message, pageUrl, customTopic } = req.body;
+    const { channelId, senderName, senderEmail, message, pageUrl, customTopic } = req.body || {};
 
     if (!channelId || !message) {
-      return res.status(400).json({ error: "Missing required message parameters." });
+      return res.status(400).json({ error: "Missing required message parameters (channelId and message)." });
     }
 
+    // 1. Resolve Channel Record from Firestore or in-memory fallback
     let channel: any = await getChannelFromFirestore(channelId);
     if (!channel) {
-      // Fallback to in-memory if not found in Firestore (for development/legacy support)
       channel = channelsDb.get(channelId);
     }
 
-    if (!channel) {
-      return res.status(404).json({ error: "Channel not found or inactive." });
-    }
+    // 2. Resolve Target ntfy Topic (priority: explicit snippet topic -> saved Firestore topic -> channel id fallback)
+    const targetTopic = customTopic || channel?.ntfyTopic || (channelId.startsWith('cp_') ? channelId : `cp_${channelId}`);
+    const serverUrl = (channel?.ntfyServer || "https://ntfy.sh").replace(/\/+$/, '');
 
-    // Rate Limiting
+    // Rate Limiting (per channel)
     const now = Date.now();
     const rateWindowMs = 60 * 1000;
     const history = rateLimitMap.get(channelId) || [];
     const recent = history.filter((t) => now - t < rateWindowMs);
 
-    if (recent.length >= (channel.widgetSettings?.rateLimitPerMinute || 10)) {
-      return res.status(429).json({ error: "Too many messages sent. Please wait a minute." });
+    if (recent.length >= (channel?.widgetSettings?.rateLimitPerMinute || 10)) {
+      return res.status(429).json({ error: "Too many messages sent. Please wait a minute before sending another." });
     }
     recent.push(now);
     rateLimitMap.set(channelId, recent);
@@ -334,11 +334,8 @@ async function startServer() {
     let deliveredToNtfy = false;
     let ntfyDetails: any = null;
 
-    // Dispatch to ntfy.sh topic via JSON API (Clean UTF-8, High Priority 5 for immediate push)
+    // 3. Dispatch to ntfy Topic via Direct HTTP Push (Priority 5 = Max/Urgent notification)
     try {
-      const serverUrl = (channel.ntfyServer || "https://ntfy.sh").replace(/\/+$/, '');
-      const targetTopic = customTopic || channel.ntfyTopic;
-      
       const messageTitle = `💬 Ping from ${name}`;
       const messageBody = email 
           ? `"${storedMsg.message}"\n\n✉️ Reply to: ${email}\n🌐 Page: ${storedMsg.pageUrl}`
@@ -348,26 +345,32 @@ async function startServer() {
         topic: targetTopic,
         title: messageTitle,
         message: messageBody,
-        priority: 5, // Urgent priority for guaranteed sound/vibration
+        priority: 5, // Priority 5 = Max / Urgent (triggers high-priority lock-screen push and sound)
         tags: ["speech_balloon", "envelope", "lock"],
       };
 
-      if (email) {
+      if (email && email.includes('@')) {
         ntfyPayload.actions = [
           {
             action: "view",
-            label: "Reply via Email",
-            url: `mailto:${email}?subject=Re: Message from Website`,
+            label: `Reply to ${email}`,
+            url: `mailto:${encodeURIComponent(email)}?subject=${encodeURIComponent("Re: Message from Website")}`,
             clear: false,
           },
         ];
       }
 
-      console.log(`[ntfy Dispatch] Posting JSON message to ${serverUrl} for topic ${targetTopic}`);
-      const response = await fetch(serverUrl, {
+      console.log(`[ntfy Dispatch] Posting message to topic "${targetTopic}" via server ${serverUrl}`);
+
+      // Primary attempt: Direct POST to topic endpoint URL
+      const topicEndpoint = `${serverUrl}/${encodeURIComponent(targetTopic)}`;
+      const response = await fetch(topicEndpoint, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
+          "Title": messageTitle,
+          "Priority": "5",
+          "Tags": "speech_balloon,envelope,lock",
         },
         body: JSON.stringify(ntfyPayload),
       });
@@ -382,13 +385,33 @@ async function startServer() {
           ntfyDetails = { raw: resText };
         }
       } else {
-        console.warn("[ntfy Dispatch Error]", response.status, resText);
+        console.warn("[ntfy Dispatch Topic Error]", response.status, resText);
+        // Secondary attempt: POST JSON body to root server URL
+        const fallbackRes = await fetch(serverUrl, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify(ntfyPayload),
+        });
+        const fallbackText = await fallbackRes.text();
+        if (fallbackRes.ok) {
+          deliveredToNtfy = true;
+          storedMsg.deliveredToNtfy = true;
+          try {
+            ntfyDetails = JSON.parse(fallbackText);
+          } catch {
+            ntfyDetails = { raw: fallbackText };
+          }
+        } else {
+          console.error("[ntfy Dispatch Root Error]", fallbackRes.status, fallbackText);
+        }
       }
     } catch (err: any) {
-      console.warn("ntfy dispatch warning:", err.message);
+      console.error("[ntfy Dispatch Exception]:", err.message);
     }
     
-    // Save message persistently to Firestore (so UI can see it)
+    // 4. Save message persistently to Firestore (so owner dashboard updates in real-time)
     await postMessageToFirestore({
       channelId: storedMsg.channelId,
       senderName: storedMsg.senderName,
@@ -400,12 +423,23 @@ async function startServer() {
       deliveredToNtfy: storedMsg.deliveredToNtfy,
     });
 
+    // 5. If push delivery failed, notify caller clearly
+    if (!deliveredToNtfy) {
+      return res.status(502).json({
+        success: false,
+        error: "Message saved to dashboard inbox, but failed to reach phone via push notification.",
+        messageId: storedMsg.id,
+        deliveredToPush: false,
+        topic: targetTopic,
+      });
+    }
+
     res.json({
       success: true,
       messageId: storedMsg.id,
       timestamp: storedMsg.timestamp,
       deliveredToPush: deliveredToNtfy,
-      topic: channel.ntfyTopic,
+      topic: targetTopic,
       ntfyDetails,
     });
   });
@@ -562,73 +596,56 @@ async function startServer() {
   });
 
   // 12. Dynamic Embeddable Widget Script (`/widget.js`)
-  // Any website owner can simply include <script src="https://.../widget.js" data-channel="ch_xyz" async></script>
+  // Any website owner can simply include <script src="https://.../widget.js" data-channel="ch_xyz" data-topic="cp_xyz" async></script>
   app.get("/widget.js", (req, res) => {
     res.setHeader("Content-Type", "application/javascript");
     res.setHeader("Access-Control-Allow-Origin", "*");
 
     const scriptContent = `
 (function() {
+  // Prevent duplicate script execution
+  if (window.__cloakPingLoaded) return;
+
+  // 1. Locate the current script tag and extract parameters safely
   const currentScript = document.currentScript || document.querySelector('script[data-channel]');
   if (!currentScript) return;
 
   const channelId = currentScript.getAttribute('data-channel');
-  const serverOrigin = currentScript.src ? new URL(currentScript.src).origin : window.location.origin;
+  const topicId = currentScript.getAttribute('data-topic') || '';
+
+  // Safe origin resolution that will never throw on relative paths
+  let serverOrigin = window.location.origin;
+  try {
+    if (currentScript.src) {
+      serverOrigin = new URL(currentScript.src, window.location.href).origin;
+    }
+  } catch (e) {
+    serverOrigin = window.location.origin;
+  }
 
   if (!channelId) {
-    console.error('[CloakPing] Missing required "data-channel" attribute.');
+    console.error('[CloakPing] Missing required "data-channel" attribute on widget script tag.');
     return;
   }
 
-  if (window.__cloakPingLoaded) return;
   window.__cloakPingLoaded = true;
 
-  // Inject Styles
+  // 2. Inject CSS Styles for Modal and Elements
   const style = document.createElement('style');
   style.textContent = \`
-    .cp-widget-btn {
-      position: fixed;
-      bottom: 24px;
-      right: 24px;
-      z-index: 999999;
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      background: #0f172a;
-      color: #ffffff;
-      border: 1px solid rgba(255,255,255,0.15);
-      border-radius: 9999px;
-      padding: 12px 20px;
-      font-family: system-ui, -apple-system, sans-serif;
-      font-size: 14px;
-      font-weight: 600;
-      box-shadow: 0 10px 25px -5px rgba(0,0,0,0.3), 0 8px 10px -6px rgba(0,0,0,0.2);
-      cursor: pointer;
-      transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
-    }
-    .cp-widget-btn:hover {
-      transform: translateY(-2px);
-      box-shadow: 0 20px 25px -5px rgba(0,0,0,0.4);
-      background: #1e293b;
-    }
-    .cp-badge-dot {
-      width: 8px;
-      height: 8px;
-      border-radius: 50%;
-      background: #10b981;
-      box-shadow: 0 0 8px #10b981;
-    }
     .cp-modal-backdrop {
       position: fixed;
       top: 0; left: 0; right: 0; bottom: 0;
-      background: rgba(0,0,0,0.6);
-      backdrop-filter: blur(4px);
-      z-index: 1000000;
+      background: rgba(2, 6, 23, 0.75);
+      backdrop-filter: blur(6px);
+      -webkit-backdrop-filter: blur(6px);
+      z-index: 2147483647;
       display: none;
       align-items: center;
       justify-content: center;
       padding: 16px;
-      font-family: system-ui, -apple-system, sans-serif;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      box-sizing: border-box;
     }
     .cp-modal-backdrop.cp-open {
       display: flex;
@@ -641,12 +658,21 @@ async function startServer() {
       width: 100%;
       max-width: 440px;
       padding: 24px;
-      box-shadow: 0 25px 50px -12px rgba(0,0,0,0.7);
-      animation: cpPop 0.2s ease-out;
+      box-shadow: 0 25px 50px -12px rgba(0,0,0,0.8);
+      animation: cpPop 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+      box-sizing: border-box;
     }
     @keyframes cpPop {
-      from { opacity: 0; transform: scale(0.95); }
-      to { opacity: 1; transform: scale(1); }
+      from { opacity: 0; transform: scale(0.96) translateY(8px); }
+      to { opacity: 1; transform: scale(1) translateY(0); }
+    }
+    .cp-badge-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #10b981;
+      box-shadow: 0 0 8px #10b981;
+      display: inline-block;
     }
     .cp-input {
       width: 100%;
@@ -659,36 +685,41 @@ async function startServer() {
       margin-top: 4px;
       margin-bottom: 12px;
       box-sizing: border-box;
+      font-family: inherit;
     }
     .cp-input:focus {
       outline: none;
       border-color: #10b981;
+      box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.2);
     }
     .cp-btn-submit {
       width: 100%;
       background: #10b981;
       color: #020617;
-      font-weight: bold;
+      font-weight: 700;
       border: none;
       border-radius: 8px;
       padding: 12px;
       font-size: 14px;
       cursor: pointer;
-      transition: background 0.15s;
+      transition: background 0.15s, transform 0.1s;
+      font-family: inherit;
     }
     .cp-btn-submit:hover {
       background: #059669;
     }
+    .cp-btn-submit:active {
+      transform: scale(0.99);
+    }
     .cp-btn-submit:disabled {
       opacity: 0.6;
       cursor: not-allowed;
+      transform: none;
     }
   \`;
   document.head.appendChild(style);
 
-
-
-  // Modal Backdrop & Card
+  // 3. Inject Modal Backdrop & Card Form
   const modal = document.createElement('div');
   modal.className = 'cp-modal-backdrop';
   modal.innerHTML = \`
@@ -698,61 +729,72 @@ async function startServer() {
           <span class="cp-badge-dot"></span>
           <h3 style="margin: 0; font-size: 16px; font-weight: 700; color: #fff;">Direct Private Message</h3>
         </div>
-        <button id="cp-close" style="background: none; border: none; color: #94a3b8; font-size: 20px; cursor: pointer;">&times;</button>
+        <button id="cp-close" style="background: none; border: none; color: #94a3b8; font-size: 24px; line-height: 1; cursor: pointer; padding: 0 4px;">&times;</button>
       </div>
       <p style="font-size: 12px; color: #94a3b8; margin: 0 0 16px 0; line-height: 1.4;">
         Sends an instant push notification directly to the owner's phone. No phone numbers or raw emails exposed.
       </p>
       
       <form id="cp-form">
-        <label style="font-size: 11px; font-weight: 600; color: #cbd5e1;">YOUR NAME</label>
+        <label style="font-size: 11px; font-weight: 600; color: #cbd5e1; display: block; letter-spacing: 0.03em;">YOUR NAME</label>
         <input type="text" id="cp-name" class="cp-input" placeholder="e.g. Alex" required />
         
-        <label style="font-size: 11px; font-weight: 600; color: #cbd5e1;">YOUR EMAIL (OPTIONAL FOR REPLY)</label>
+        <label style="font-size: 11px; font-weight: 600; color: #cbd5e1; display: block; letter-spacing: 0.03em;">YOUR EMAIL (OPTIONAL FOR DIRECT REPLY)</label>
         <input type="email" id="cp-email" class="cp-input" placeholder="alex@example.com" />
         
-        <label style="font-size: 11px; font-weight: 600; color: #cbd5e1;">MESSAGE</label>
-        <textarea id="cp-msg" class="cp-input" rows="3" placeholder="Type your message..." required style="resize: vertical;"></textarea>
+        <label style="font-size: 11px; font-weight: 600; color: #cbd5e1; display: block; letter-spacing: 0.03em;">MESSAGE</label>
+        <textarea id="cp-msg" class="cp-input" rows="3" placeholder="Type your message..." required style="resize: vertical; min-height: 80px;"></textarea>
         
         <button type="submit" id="cp-submit" class="cp-btn-submit">Send Instant Push Alert</button>
-        <div id="cp-status" style="margin-top: 12px; font-size: 12px; text-align: center; display: none;"></div>
+        <div id="cp-status" style="margin-top: 12px; font-size: 12px; text-align: center; display: none; line-height: 1.4;"></div>
       </form>
     </div>
   \`;
   document.body.appendChild(modal);
 
-  // Interaction handlers for custom triggers
-  const triggers = document.querySelectorAll('.cloakping-trigger');
-  triggers.forEach(trigger => {
-    trigger.addEventListener('click', (e) => {
+  // 4. Robust Document-Level Event Delegation for Custom Triggers (.cloakping-trigger or [data-cloakping-trigger])
+  document.addEventListener('click', function(e) {
+    const trigger = e.target.closest ? e.target.closest('.cloakping-trigger, [data-cloakping-trigger]') : null;
+    if (trigger) {
       e.preventDefault();
       modal.classList.add('cp-open');
-    });
+    }
   });
 
-  modal.querySelector('#cp-close').onclick = () => modal.classList.remove('cp-open');
-  modal.onclick = (e) => {
+  // Modal dismiss handlers
+  modal.querySelector('#cp-close').onclick = function() {
+    modal.classList.remove('cp-open');
+  };
+  modal.onclick = function(e) {
     if (e.target === modal) modal.classList.remove('cp-open');
   };
 
+  // Expose global controller for custom integrations
+  window.CloakPing = {
+    open: function() { modal.classList.add('cp-open'); },
+    close: function() { modal.classList.remove('cp-open'); }
+  };
+
+  // 5. Form Submission & Direct Backend Push Dispatch Handler
   const form = modal.querySelector('#cp-form');
   const status = modal.querySelector('#cp-status');
   const submitBtn = modal.querySelector('#cp-submit');
 
-  form.onsubmit = async (e) => {
+  form.onsubmit = async function(e) {
     e.preventDefault();
     submitBtn.disabled = true;
-    submitBtn.textContent = 'Sending...';
+    submitBtn.textContent = 'Dispatching to phone...';
     status.style.display = 'block';
     status.style.color = '#94a3b8';
-    status.textContent = 'Dispatching push alert...';
+    status.textContent = 'Routing instant push alert to paired device...';
 
     try {
       const payload = {
         channelId: channelId,
-        senderName: modal.querySelector('#cp-name').value,
-        senderEmail: modal.querySelector('#cp-email').value,
-        message: modal.querySelector('#cp-msg').value,
+        customTopic: topicId || undefined,
+        senderName: (modal.querySelector('#cp-name').value || '').trim(),
+        senderEmail: (modal.querySelector('#cp-email').value || '').trim(),
+        message: (modal.querySelector('#cp-msg').value || '').trim(),
         pageUrl: window.location.href,
       };
 
@@ -763,20 +805,22 @@ async function startServer() {
       });
 
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to dispatch.');
+      if (!res.ok || data.success === false) {
+        throw new Error(data.error || 'Failed to dispatch push notification.');
+      }
 
       status.style.color = '#10b981';
       status.textContent = '✓ Delivered instantly to owner phone!';
       form.reset();
-      setTimeout(() => {
+      setTimeout(function() {
         modal.classList.remove('cp-open');
         status.style.display = 'none';
         submitBtn.disabled = false;
         submitBtn.textContent = 'Send Instant Push Alert';
-      }, 2000);
+      }, 2500);
     } catch (err) {
       status.style.color = '#f43f5e';
-      status.textContent = 'Error: ' + err.message;
+      status.textContent = '✕ ' + (err.message || 'Dispatch failed.');
       submitBtn.disabled = false;
       submitBtn.textContent = 'Send Instant Push Alert';
     }
