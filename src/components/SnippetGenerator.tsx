@@ -1,9 +1,7 @@
 import React, { useState } from 'react';
 import { 
   Copy, 
-  Check, 
-  ShieldCheck,
-  Link as LinkIcon
+  Check
 } from 'lucide-react';
 import { ChannelRecord, WidgetSettings } from '../types';
 import { getPublicAppOrigin } from '../lib/urlHelper';

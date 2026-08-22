@@ -39,8 +39,6 @@ interface StoredMessage {
 }
 
 // In-Memory Storage for fast, zero-friction execution
-const channelsDb = new Map<string, StoredChannel>();
-const messageQueue = new Map<string, StoredMessage[]>();
 const rateLimitMap = new Map<string, number[]>();
 
 function generateNtfyTopicId(channelId: string): string {
@@ -61,13 +59,13 @@ async function startServer() {
   // ==========================================
 
   // 1. Create or Sync a Channel with a unique ntfy Topic
-  app.post("/api/channels/sync", (req, res) => {
+  app.post("/api/channels/sync", async (req, res) => {
     const { channelId, channelName, ntfyTopic, ntfyServer, widgetSettings, status } = req.body || {};
     if (!channelId) {
       return res.status(400).json({ error: "Missing channelId" });
     }
 
-    const existing = channelsDb.get(channelId);
+    const existing = await getChannelFromFirestore(channelId);
     const finalTopic = ntfyTopic || existing?.ntfyTopic || generateNtfyTopicId(channelId);
     const updatedChannel: StoredChannel = {
       channelId,
@@ -90,18 +88,14 @@ async function startServer() {
       },
     };
 
-    channelsDb.set(channelId, updatedChannel);
-    if (!messageQueue.has(channelId)) {
-      messageQueue.set(channelId, []);
-    }
 
     res.json({ success: true, channel: updatedChannel });
   });
 
   // 2. Get Channel Details (Preserving topic if passed via query)
-  app.get("/api/channels/:channelId", (req, res) => {
+  app.get("/api/channels/:channelId", async (req, res) => {
     const requestedTopic = (req.query.ntfyTopic as string) || undefined;
-    let channel = channelsDb.get(req.params.channelId);
+    let channel: any = await getChannelFromFirestore(req.params.channelId);
 
     if (!channel) {
       // Initialize channel in memory
@@ -125,10 +119,6 @@ async function startServer() {
           rateLimitPerMinute: 5,
         },
       };
-      channelsDb.set(req.params.channelId, channel);
-      if (!messageQueue.has(req.params.channelId)) {
-        messageQueue.set(req.params.channelId, []);
-      }
     } else if (requestedTopic && channel.ntfyTopic !== requestedTopic) {
       channel.ntfyTopic = requestedTopic;
     }
@@ -147,8 +137,8 @@ async function startServer() {
   });
 
   // 3. Update Channel Settings (Support setting custom topic)
-  app.patch("/api/channels/:channelId/settings", (req, res) => {
-    let channel = channelsDb.get(req.params.channelId);
+  app.patch("/api/channels/:channelId/settings", async (req, res) => {
+    let channel: any = await getChannelFromFirestore(req.params.channelId);
     if (!channel) {
       return res.status(404).json({ error: "Channel not found" });
     }
@@ -170,7 +160,6 @@ async function startServer() {
   // 4. Confirm Pairing / Device Link status
   app.post("/api/channels/:channelId/confirm-paired", async (req, res) => {
     let channel: any = await getChannelFromFirestore(req.params.channelId);
-    if (!channel) channel = channelsDb.get(req.params.channelId);
     if (!channel) return res.status(404).json({ error: "Channel not found" });
 
     channel.status = "active";
@@ -181,11 +170,13 @@ async function startServer() {
   // 5. Send Test Ping to Phone via ntfy (Dispatches high-urgency push with deep diagnostics)
   app.post("/api/channels/:channelId/test-ping", async (req, res) => {
     let channel: any = await getChannelFromFirestore(req.params.channelId);
-    if (!channel) channel = channelsDb.get(req.params.channelId);
     if (!channel) return res.status(404).json({ error: "Channel not found" });
 
     const targetTopic = req.body?.customTopic || channel.ntfyTopic;
-    const serverUrl = (req.body?.ntfyServer || channel.ntfyServer || "https://ntfy.sh").replace(/\/+$/, '');
+    let serverUrl = (req.body?.ntfyServer || channel.ntfyServer || "https://ntfy.sh").trim().replace(/\/+$/, '');
+    if (!serverUrl.startsWith('http')) {
+      serverUrl = `https://${serverUrl}`;
+    }
 
     try {
       // Send JSON payload to ntfy server (Clean UTF-8, High Priority 5 for immediate push)
@@ -237,10 +228,6 @@ async function startServer() {
       };
 
       // Store in memory queue (legacy fallback)
-      const q = messageQueue.get(channel.channelId) || [];
-      q.unshift(storedTestMsg);
-      if (q.length > 50) q.pop();
-      messageQueue.set(channel.channelId, q);
 
       // Save message persistently to Firestore (so UI can see it)
       await postMessageToFirestore(storedTestMsg as any);
@@ -262,8 +249,8 @@ async function startServer() {
   });
 
   // 6. Revoke Channel / Generate Fresh Topic
-  app.post("/api/channels/:channelId/revoke", (req, res) => {
-    let channel = channelsDb.get(req.params.channelId);
+  app.post("/api/channels/:channelId/revoke", async (req, res) => {
+    let channel = await getChannelFromFirestore(req.params.channelId);
     if (!channel) return res.status(404).json({ error: "Channel not found" });
 
     // Generate a fresh secret topic so previous subscribers stop receiving alerts
@@ -290,9 +277,6 @@ async function startServer() {
     // 1. Resolve Channel Record from Firestore or in-memory fallback
     const cleanChannelId = (channelId || '').trim();
     let channel: any = await getChannelFromFirestore(cleanChannelId);
-    if (!channel) {
-      channel = channelsDb.get(cleanChannelId);
-    }
 
     if (!channel) {
       return res.status(404).json({ error: `Channel "${cleanChannelId}" not found or inactive.` });
@@ -300,7 +284,10 @@ async function startServer() {
 
     // 2. Resolve Target ntfy Topic (priority: saved Firestore topic -> channel id fallback)
     const targetTopic = (channel.ntfyTopic || (cleanChannelId.startsWith('cp_') ? cleanChannelId : `cp_${cleanChannelId}`)).trim();
-    const serverUrl = (channel.ntfyServer || "https://ntfy.sh").replace(/\/+$/, '');
+    let serverUrl = (channel.ntfyServer || "https://ntfy.sh").trim().replace(/\/+$/, '');
+    if (!serverUrl.startsWith('http')) {
+      serverUrl = `https://${serverUrl}`;
+    }
 
     // Rate Limiting (per channel)
     const now = Date.now();
@@ -330,11 +317,6 @@ async function startServer() {
       deliveredToNtfy: false,
     };
 
-    // Store in memory queue (legacy fallback)
-    const q = messageQueue.get(cleanChannelId) || [];
-    q.unshift(storedMsg);
-    if (q.length > 50) q.pop();
-    messageQueue.set(cleanChannelId, q);
 
     let deliveredToNtfy = false;
     let ntfyDetails: any = null;
@@ -373,6 +355,8 @@ async function startServer() {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
+          "Accept": "application/json",
+          "User-Agent": "CloakPing/1.0 (Node.js/Fetch)"
         },
         body: JSON.stringify(ntfyPayload),
       });
@@ -429,8 +413,7 @@ async function startServer() {
   // 8. Fetch Messages for Channel
   app.get("/api/channels/:channelId/messages", async (req, res) => {
     let channel: any = await getChannelFromFirestore(req.params.channelId);
-    if (!channel) channel = channelsDb.get(req.params.channelId);
-    const messages = messageQueue.get(req.params.channelId) || [];
+    const messages = [];
     res.json({
       messages,
       channelStatus: channel?.status || "active",
@@ -440,16 +423,12 @@ async function startServer() {
 
   // 9. Clear all messages for channel
   app.delete("/api/channels/:channelId/messages", (req, res) => {
-    messageQueue.set(req.params.channelId, []);
     res.json({ success: true, message: "Inbox cleared." });
   });
 
   // 10. Delete single message
   app.delete("/api/channels/:channelId/messages/:messageId", (req, res) => {
     const { channelId, messageId } = req.params;
-    const q = messageQueue.get(channelId) || [];
-    const filtered = q.filter((m) => m.id !== messageId);
-    messageQueue.set(channelId, filtered);
     res.json({ success: true, message: "Message deleted.", messageId });
   });
 
@@ -460,9 +439,6 @@ async function startServer() {
     
     // 1. Fetch channel at runtime from Database
     let channel: any = await getChannelFromFirestore(channelId);
-    if (!channel) {
-      channel = channelsDb.get(channelId);
-    }
 
     if (!channel) {
       return res.status(404).send(`
