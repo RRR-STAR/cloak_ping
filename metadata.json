@@ -1,5 +1,5 @@
 {
-  "name": "Remix CloakPing - Private Contact Badge \u0026 E2EE Push",
+  "name": "Cloak Ping App",
   "description": "Secure, zero-exposure replacement for hardcoded WhatsApp icons and personal numbers in websites with E2EE Web Push notifications and QR device pairing.",
   "requestFramePermissions": [
     "notifications"

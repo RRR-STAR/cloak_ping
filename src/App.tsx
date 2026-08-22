@@ -33,6 +33,12 @@ export default function App() {
     return () => unsubscribe();
   }, []);
 
+  useEffect(() => {
+    if (!user) {
+      document.title = 'Cloak Ping | Sign In';
+    }
+  }, [user]);
+
   if (!authChecked) {
     return (
       <div className="min-h-screen bg-slate-950 flex flex-col items-center justify-center text-slate-400 gap-3">
@@ -60,6 +66,23 @@ function DashboardView({ user }: DashboardViewProps) {
   const [activeChannel, setActiveChannel] = useState<ChannelRecord | null>(null);
   const [activeTab, setActiveTab] = useState<'overview' | 'messages' | 'snippet'>('overview');
   const [loading, setLoading] = useState(true);
+
+  // Update dynamic page title according to tab
+  useEffect(() => {
+    switch (activeTab) {
+      case 'overview':
+        document.title = 'Cloak Ping | QR Device Pairing';
+        break;
+      case 'messages':
+        document.title = 'Cloak Ping | Message Inbox';
+        break;
+      case 'snippet':
+        document.title = 'Cloak Ping | Embed Integration';
+        break;
+      default:
+        document.title = 'Cloak Ping | Dashboard';
+    }
+  }, [activeTab]);
 
   // Initialize and load default user channels from Firestore or backend
   // Ensures existing active push topics stored in database are never overwritten upon login/logout.
