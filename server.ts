@@ -288,30 +288,31 @@ async function startServer() {
     }
 
     // 1. Resolve Channel Record from Firestore or in-memory fallback
-    let channel: any = await getChannelFromFirestore(channelId);
+    const cleanChannelId = (channelId || '').trim();
+    let channel: any = await getChannelFromFirestore(cleanChannelId);
     if (!channel) {
-      channel = channelsDb.get(channelId);
+      channel = channelsDb.get(cleanChannelId);
     }
 
     if (!channel) {
-      return res.status(404).json({ error: "Channel not found or inactive." });
+      return res.status(404).json({ error: `Channel "${cleanChannelId}" not found or inactive.` });
     }
 
     // 2. Resolve Target ntfy Topic (priority: saved Firestore topic -> channel id fallback)
-    const targetTopic = channel.ntfyTopic || (channelId.startsWith('cp_') ? channelId : `cp_${channelId}`);
+    const targetTopic = (channel.ntfyTopic || (cleanChannelId.startsWith('cp_') ? cleanChannelId : `cp_${cleanChannelId}`)).trim();
     const serverUrl = (channel.ntfyServer || "https://ntfy.sh").replace(/\/+$/, '');
 
     // Rate Limiting (per channel)
     const now = Date.now();
     const rateWindowMs = 60 * 1000;
-    const history = rateLimitMap.get(channelId) || [];
+    const history = rateLimitMap.get(cleanChannelId) || [];
     const recent = history.filter((t) => now - t < rateWindowMs);
 
     if (recent.length >= (channel?.widgetSettings?.rateLimitPerMinute || 10)) {
       return res.status(429).json({ error: "Too many messages sent. Please wait a minute before sending another." });
     }
     recent.push(now);
-    rateLimitMap.set(channelId, recent);
+    rateLimitMap.set(cleanChannelId, recent);
 
     const messageId = `msg_${Math.random().toString(36).substring(2, 12)}_${Date.now()}`;
     const name = senderName?.trim() || "Anonymous Visitor";
@@ -319,7 +320,7 @@ async function startServer() {
 
     const storedMsg: StoredMessage = {
       id: messageId,
-      channelId,
+      channelId: cleanChannelId,
       senderName: name,
       senderEmail: email,
       message: message.trim(),
@@ -330,15 +331,17 @@ async function startServer() {
     };
 
     // Store in memory queue (legacy fallback)
-    const q = messageQueue.get(channelId) || [];
+    const q = messageQueue.get(cleanChannelId) || [];
     q.unshift(storedMsg);
     if (q.length > 50) q.pop();
-    messageQueue.set(channelId, q);
+    messageQueue.set(cleanChannelId, q);
 
     let deliveredToNtfy = false;
     let ntfyDetails: any = null;
 
-    // 3. Dispatch to ntfy Topic via Direct HTTP Push (Priority 5 = Max/Urgent notification)
+    // 3. Dispatch to ntfy Topic via Direct JSON HTTP Push (Priority 5 = Max/Urgent notification)
+    // Note: All notification metadata (title with emojis, tags, priority) MUST reside in the JSON body
+    // rather than custom HTTP headers to avoid Node.js fetch ByteString conversion exceptions on non-ASCII characters.
     try {
       const messageTitle = `💬 Ping from ${name}`;
       const messageBody = email 
@@ -364,7 +367,7 @@ async function startServer() {
         ];
       }
 
-      console.log(`[ntfy Dispatch] Posting JSON message to ${serverUrl} for topic ${targetTopic}`);
+      console.log(`[ntfy Dispatch] Posting JSON payload to ${serverUrl} for topic "${targetTopic}"`);
       
       const response = await fetch(serverUrl, {
         method: "POST",
@@ -384,7 +387,7 @@ async function startServer() {
           ntfyDetails = { raw: resText };
         }
       } else {
-        console.warn("[ntfy Dispatch Error]", response.status, resText);
+        console.warn("[ntfy Dispatch Error] Status:", response.status, resText);
       }
     } catch (err: any) {
       console.error("[ntfy Dispatch Exception]:", err.message);
