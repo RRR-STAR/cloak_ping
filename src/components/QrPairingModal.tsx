@@ -16,7 +16,8 @@ import {
   Trash2,
   AlertTriangle,
   Terminal,
-  Share2
+  Share2,
+  Zap
 } from 'lucide-react';
 import { ChannelRecord } from '../types';
 import { getNtfySubscribeUrl, getNtfyAppDeepLink, sendTestNtfyPing, TestPingResult } from '../lib/ntfyHelper';
@@ -425,7 +426,7 @@ export const QrPairingModal: React.FC<QrPairingModalProps> = ({
                 </div>
                 <div className="text-xs text-slate-300 space-y-0.5">
                   <p className="font-semibold text-slate-100">Install the free ntfy app (iOS or Android)</p>
-                  <p className="text-slate-400">Search <strong>"ntfy"</strong> on Apple App Store or Google Play Store (or simply open the web link in Safari/Chrome).</p>
+                  <p className="text-slate-400">Search <strong>"ntfy"</strong> on Apple App Store or Google Play Store (or open the topic directly in mobile browser).</p>
                 </div>
               </div>
 
@@ -439,13 +440,28 @@ export const QrPairingModal: React.FC<QrPairingModalProps> = ({
                 </div>
               </div>
 
+              {/* Crucial Instant Push Setting Highlight */}
+              <div className="flex items-start gap-3 bg-indigo-950/40 border border-indigo-500/40 p-3 rounded-xl">
+                <div className="w-6 h-6 rounded-full bg-indigo-500/20 text-indigo-300 border border-indigo-500/40 flex items-center justify-center font-bold text-xs shrink-0 mt-0.5">
+                  <Zap className="w-3.5 h-3.5 text-indigo-400" />
+                </div>
+                <div className="text-xs text-slate-200 space-y-1">
+                  <p className="font-bold text-indigo-300 flex items-center gap-1.5">
+                    ⚡ Enable 0-Delay Instant Push on Android:
+                  </p>
+                  <p className="text-slate-300 text-[11px] leading-relaxed">
+                    By default, Android delays FCM push messages when locked to save power. In the <strong>ntfy app</strong>: tap your topic &rarr; tap <strong>⚙️ Settings</strong> &rarr; turn ON <strong>"Instant delivery (Foreground service)"</strong>. This opens a direct permanent WebSocket delivering alerts in <strong>&lt;0.1s</strong> instantly!
+                  </p>
+                </div>
+              </div>
+
               <div className="flex items-start gap-3 bg-slate-950/60 border border-slate-800/80 p-3 rounded-xl">
                 <div className="w-6 h-6 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/30 flex items-center justify-center font-bold text-xs shrink-0 mt-0.5">
                   3
                 </div>
                 <div className="text-xs text-slate-300 space-y-0.5">
                   <p className="font-semibold text-slate-100">Send a Live Test Alert to verify</p>
-                  <p className="text-slate-400">Click the button below to dispatch a high-urgency test notification right now.</p>
+                  <p className="text-slate-400">Click the button below to dispatch a high-urgency priority-5 test notification right now.</p>
                 </div>
               </div>
             </div>
@@ -531,17 +547,18 @@ export const QrPairingModal: React.FC<QrPairingModalProps> = ({
                 </div>
 
                 <div className="space-y-1 bg-slate-900/80 p-2.5 rounded-lg border border-slate-800">
-                  <strong className="text-white block">🤖 For Android:</strong>
+                  <strong className="text-white block">🤖 For Android (Instant 0-Delay Fix):</strong>
                   <ul className="list-disc list-inside space-y-1 text-slate-400 pl-1 text-[11px]">
-                    <li>Open <strong>ntfy app &rarr; Settings &rarr; Battery Optimization</strong> and set to <strong>"Unrestricted"</strong> (so Android doesn't put ntfy into deep sleep).</li>
-                    <li>Inside ntfy Settings &rarr; Connection Protocol, verify it is set to <strong>Google Play (FCM)</strong> or <strong>ntfy server (WebSockets)</strong>.</li>
+                    <li><strong>Turn on Instant Delivery</strong>: In the ntfy app, tap your topic &rarr; <strong>⚙️ Settings</strong> &rarr; enable <strong>"Instant delivery (Foreground service)"</strong>. (This bypasses FCM batching and keeps a live persistent WebSocket connection).</li>
+                    <li><strong>Battery Optimization</strong>: Set the ntfy app to <strong>"Unrestricted"</strong> in phone settings so Android does not kill the background listener.</li>
+                    <li><strong>Autostart (MIUI/HyperOS/Samsung/OnePlus/Realme/Vivo)</strong>: Enable <strong>"Autostart"</strong> and <strong>"Allow Background Activity"</strong> in App Info for ntfy.</li>
                   </ul>
                 </div>
 
                 <div className="space-y-1 bg-slate-900/80 p-2.5 rounded-lg border border-slate-800">
-                  <strong className="text-white block">🌐 Instant Browser Test:</strong>
+                  <strong className="text-white block">🌐 Instant Browser Live Stream Test:</strong>
                   <p className="text-slate-400 text-[11px]">
-                    Open <a href={subscribeUrl} target="_blank" rel="noopener noreferrer" className="text-emerald-400 underline">{subscribeUrl}</a> directly on your phone's browser. You will immediately see every test alert arrive on screen in real time!
+                    Open <a href={subscribeUrl} target="_blank" rel="noopener noreferrer" className="text-emerald-400 underline">{subscribeUrl}</a> directly in any browser on your phone. You will see every message pop up in &lt;50ms via Server-Sent Events / WebSockets without any app delay!
                   </p>
                 </div>
               </div>

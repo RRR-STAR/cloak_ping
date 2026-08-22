@@ -51,7 +51,7 @@ function generateNtfyTopicId(channelId: string): string {
 
 async function startServer() {
   const app = express();
-  const PORT = process.env.PORT || 3000;
+  const PORT = 3000;
 
   app.use(cors());
   app.use(express.json({ limit: "1mb" }) as any);
@@ -188,21 +188,23 @@ async function startServer() {
     const serverUrl = (req.body?.ntfyServer || channel.ntfyServer || "https://ntfy.sh").replace(/\/+$/, '');
 
     try {
-      // Send Plain Text payload to ntfy.sh (most reliable for instant pushes)
-      const ntfyEndpoint = `${serverUrl}/${targetTopic}`;
-      const messageBody = `Your phone is linked to push topic "${targetTopic}" for "${channel.channelName}". Push notifications are working!`;
+      // Send JSON payload to ntfy server (Clean UTF-8, High Priority 5 for immediate push)
+      const ntfyEndpoint = serverUrl;
+      const messageBody = `Your phone is linked to push topic "${targetTopic}" for "${channel.channelName}". Push notifications are active and ready!`;
 
-      const encodedTitle = `=?utf-8?B?${Buffer.from("🔔 CloakPing Device Test Alert").toString("base64")}?=`;
-
-      console.log(`[ntfy Test Ping] Posting to ${ntfyEndpoint}`);
+      console.log(`[ntfy Test Ping] Posting JSON to ${ntfyEndpoint} for topic ${targetTopic}`);
       const response = await fetch(ntfyEndpoint, {
         method: "POST",
         headers: {
-          "X-Title": encodedTitle,
-          "X-Priority": "5",
-          "X-Tags": "bell,shield,tada"
+          "Content-Type": "application/json",
         },
-        body: messageBody,
+        body: JSON.stringify({
+          topic: targetTopic,
+          title: "🔔 CloakPing Device Test Alert",
+          message: messageBody,
+          priority: 5, // Priority 5 = Urgent / Max Wakeup (vibrate + ring)
+          tags: ["bell", "shield", "tada"],
+        }),
       });
 
       const responseText = await response.text();
@@ -332,36 +334,42 @@ async function startServer() {
     let deliveredToNtfy = false;
     let ntfyDetails: any = null;
 
-    // Dispatch to ntfy.sh topic via Plain Text API (Most reliable for immediate push)
+    // Dispatch to ntfy.sh topic via JSON API (Clean UTF-8, High Priority 5 for immediate push)
     try {
       const serverUrl = (channel.ntfyServer || "https://ntfy.sh").replace(/\/+$/, '');
       const targetTopic = customTopic || channel.ntfyTopic;
-      const ntfyEndpoint = `${serverUrl}/${targetTopic}`;
       
       const messageTitle = `💬 Ping from ${name}`;
       const messageBody = email 
           ? `"${storedMsg.message}"\n\n✉️ Reply to: ${email}\n🌐 Page: ${storedMsg.pageUrl}`
           : `"${storedMsg.message}"\n\n🌐 Page: ${storedMsg.pageUrl}`;
 
-      const encodedMessageTitle = `=?utf-8?B?${Buffer.from(messageTitle).toString("base64")}?=`;
-
-      const headers: any = {
-        "X-Title": encodedMessageTitle,
-        "X-Priority": "5", // Urgent priority for guaranteed sound/vibration
-        "X-Tags": "speech_balloon,envelope,lock",
+      const ntfyPayload: any = {
+        topic: targetTopic,
+        title: messageTitle,
+        message: messageBody,
+        priority: 5, // Urgent priority for guaranteed sound/vibration
+        tags: ["speech_balloon", "envelope", "lock"],
       };
 
       if (email) {
-        // ntfy.sh action buttons header format: "view, Label, URL"
-        // Also encode the label if it contains non-ASCII characters, but it doesn't here.
-        headers["X-Actions"] = `view, Reply via Email, mailto:${email}?subject=Re: Message from Website`;
+        ntfyPayload.actions = [
+          {
+            action: "view",
+            label: "Reply via Email",
+            url: `mailto:${email}?subject=Re: Message from Website`,
+            clear: false,
+          },
+        ];
       }
 
-      console.log(`[ntfy Dispatch] Posting message to ${ntfyEndpoint}`);
-      const response = await fetch(ntfyEndpoint, {
+      console.log(`[ntfy Dispatch] Posting JSON message to ${serverUrl} for topic ${targetTopic}`);
+      const response = await fetch(serverUrl, {
         method: "POST",
-        headers,
-        body: messageBody,
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(ntfyPayload),
       });
 
       const resText = await response.text();

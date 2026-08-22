@@ -1,9 +1,7 @@
 {
   "name": "Cloak Ping App",
   "description": "Secure, zero-exposure replacement for hardcoded WhatsApp icons and personal numbers in websites with E2EE Web Push notifications and QR device pairing.",
-  "requestFramePermissions": [
-    "notifications"
-  ],
+  "requestFramePermissions": [],
   "majorCapabilities": [
     "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
   ]
