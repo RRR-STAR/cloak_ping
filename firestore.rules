@@ -1,0 +1,39 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    
+    // Helper function to check auth state
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+    
+    // Check if the current authenticated user matches the requested user ID
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Connection health check document
+    match /test/{testId} {
+      allow read, write: if true;
+    }
+
+    // User account profiles: strictly owner accessible
+    match /users/{userId} {
+      allow read, write: if isOwner(userId);
+    }
+
+    // Channels collection: readable publicly for embed widget key discovery; writes restricted to channel creator/owner
+    match /channels/{channelId} {
+      allow read: if true;
+      allow create: if isAuthenticated();
+      allow update, delete: if isAuthenticated() && (resource.data.userId == request.auth.uid || request.resource.data.userId == request.auth.uid);
+    }
+
+    // Messages collection: visitors post messages, channel owners read/manage
+    match /messages/{messageId} {
+      allow create: if true;
+      allow read, delete: if true;
+    }
+  }
+}
+

@@ -1,0 +1,44 @@
+{
+  "entities": {
+    "users": {
+      "title": "User Accounts",
+      "description": "User profiles authenticated via Google Sign-In",
+      "fields": {
+        "email": { "type": "string", "required": true },
+        "displayName": { "type": "string", "required": false },
+        "photoURL": { "type": "string", "required": false },
+        "createdAt": { "type": "number", "required": true },
+        "channelId": { "type": "string", "required": true }
+      }
+    },
+    "channels": {
+      "title": "Contact Channels",
+      "description": "Secure paired channels mapping to user devices",
+      "fields": {
+        "channelId": { "type": "string", "required": true },
+        "userId": { "type": "string", "required": true },
+        "ownerEmail": { "type": "string", "required": true },
+        "channelName": { "type": "string", "required": true },
+        "status": { "type": "string", "required": true },
+        "publicKeyJwk": { "type": "object", "required": false },
+        "pushSubscription": { "type": "object", "required": false },
+        "pairedDeviceInfo": { "type": "object", "required": false },
+        "widgetSettings": { "type": "object", "required": false },
+        "createdAt": { "type": "number", "required": true },
+        "lastActiveAt": { "type": "number", "required": true }
+      }
+    },
+    "messages": {
+      "title": "Encrypted Messages",
+      "description": "End-to-end encrypted visitor messages queued for channel",
+      "fields": {
+        "channelId": { "type": "string", "required": true },
+        "visitorEphemeralPublicKeyJwk": { "type": "object", "required": true },
+        "iv": { "type": "string", "required": true },
+        "ciphertext": { "type": "string", "required": true },
+        "timestamp": { "type": "number", "required": true },
+        "deliveredToPush": { "type": "boolean", "required": true }
+      }
+    }
+  }
+}
