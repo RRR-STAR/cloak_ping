@@ -3,6 +3,7 @@ import path from "path";
 import cors from "cors";
 import { createServer as createViteServer } from "vite";
 import { getChannelFromFirestore, postMessageToFirestore } from "./src/lib/firestoreService.js";
+import { sendNtfyPush } from "./src/lib/ntfyHelper.js";
 
 interface StoredChannel {
   channelId: string;
@@ -317,9 +318,9 @@ async function startServer() {
       deliveredToNtfy: false,
     };
 
-
     let deliveredToNtfy = false;
     let ntfyDetails: any = null;
+    let ntfyErrorMsg = "";
 
     // 3. Dispatch to ntfy Topic via Direct JSON HTTP Push (Priority 5 = Max/Urgent notification)
     // Note: All notification metadata (title with emojis, tags, priority) MUST reside in the JSON body
@@ -351,29 +352,17 @@ async function startServer() {
 
       console.log(`[ntfy Dispatch] Posting JSON payload to ${serverUrl} for topic "${targetTopic}"`);
       
-      const response = await fetch(serverUrl, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Accept": "application/json",
-          "User-Agent": "CloakPing/1.0 (Node.js/Fetch)"
-        },
-        body: JSON.stringify(ntfyPayload),
-      });
-
-      const resText = await response.text();
-      if (response.ok) {
+      const pushRes = await sendNtfyPush(serverUrl, ntfyPayload);
+      if (pushRes.success) {
         deliveredToNtfy = true;
         storedMsg.deliveredToNtfy = true;
-        try {
-          ntfyDetails = JSON.parse(resText);
-        } catch {
-          ntfyDetails = { raw: resText };
-        }
+        ntfyDetails = pushRes.responsePayload;
       } else {
-        console.warn("[ntfy Dispatch Error] Status:", response.status, resText);
+        ntfyErrorMsg = pushRes.error || "Unknown push error";
+        console.warn("[ntfy Dispatch Error]:", pushRes.error);
       }
     } catch (err: any) {
+      ntfyErrorMsg = err.message || "Unknown push exception";
       console.error("[ntfy Dispatch Exception]:", err.message);
     }
     
@@ -393,7 +382,7 @@ async function startServer() {
     if (!deliveredToNtfy) {
       return res.status(502).json({
         success: false,
-        error: "Message saved to dashboard inbox, but failed to reach phone via push notification.",
+        error: `Message saved to dashboard inbox, but push failed: ${ntfyErrorMsg}`,
         messageId: storedMsg.id,
         deliveredToPush: false,
         topic: targetTopic,

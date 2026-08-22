@@ -3,6 +3,9 @@
  * @description Helper functions for ntfy.sh decentralized push topic integration.
  */
 
+import * as https from 'https';
+import * as http from 'http';
+
 /**
  * Generates a high-entropy cryptographically random topic ID
  */
@@ -37,6 +40,65 @@ export interface TestPingResult {
   serverUrl: string;
   responsePayload?: any;
   error?: string;
+}
+
+/**
+ * Sends a notification via ntfy using the native https module to bypass 
+ * undici/fetch DNS bugs in some cloud environments.
+ */
+export function sendNtfyPush(serverUrl: string, payload: any): Promise<TestPingResult> {
+  return new Promise((resolve, reject) => {
+    let parsedUrl;
+    try {
+      parsedUrl = new URL(serverUrl);
+    } catch (e) {
+      return resolve({ success: false, topic: payload.topic, serverUrl, error: "Invalid URL: " + serverUrl });
+    }
+    
+    // We only support https for secure pushes
+    const client = parsedUrl.protocol === 'http:' ? http : https;
+
+    const data = JSON.stringify(payload);
+    
+    const req = client.request({
+      hostname: parsedUrl.hostname,
+      port: parsedUrl.port || (parsedUrl.protocol === 'https:' ? 443 : 80),
+      path: parsedUrl.pathname + parsedUrl.search,
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Accept': 'application/json',
+        'Content-Length': Buffer.byteLength(data),
+        'User-Agent': 'CloakPing/1.0 (Node.js/Https)'
+      }
+    }, (res: any) => {
+      let body = '';
+      res.on('data', (chunk: any) => body += chunk);
+      res.on('end', () => {
+        let parsed = null;
+        try { parsed = JSON.parse(body); } catch(e) { parsed = { text: body }; }
+        if (res.statusCode >= 200 && res.statusCode < 300) {
+          resolve({ success: true, status: res.statusCode, topic: payload.topic, serverUrl, responsePayload: parsed });
+        } else {
+          resolve({ success: false, status: res.statusCode, topic: payload.topic, serverUrl, error: `HTTP ${res.statusCode}: ${body}` });
+        }
+      });
+    });
+    
+    req.on('error', (err: any) => {
+      resolve({ success: false, topic: payload.topic, serverUrl, error: err.message || 'Network connection failed' });
+    });
+    
+    // Timeout handler to prevent hanging
+    req.on('timeout', () => {
+      req.destroy();
+      resolve({ success: false, topic: payload.topic, serverUrl, error: 'Connection timed out' });
+    });
+    req.setTimeout(5000); // 5 second timeout
+
+    req.write(data);
+    req.end();
+  });
 }
 
 /**
