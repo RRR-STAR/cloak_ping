@@ -7,7 +7,7 @@
 
 ## 🌟 What is CloakPing?
 
-**CloakPing** is a modern, decentralized contact solution designed for developers, freelancers, and creators. Instead of putting your raw email address on your portfolio (and risking endless spam) or relying on bulky third-party SaaS widgets, CloakPing gives you a sleek, embeddable widget that routes messages **instantly to your phone** via push notifications.
+**CloakPing** is a modern, decentralized contact solution designed for developers, freelancers, and creators. Instead of putting your raw email address or phone on your portfolio (and risking endless spam) or relying on bulky third-party SaaS widgets, CloakPing gives you a sleek, embeddable widget that routes messages **instantly to your phone** via push notifications.
 
 It uses [ntfy.sh](https://ntfy.sh/) for decentralized push delivery and Firebase Firestore for a reliable, real-time inbox backup.
 
