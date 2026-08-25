@@ -52,7 +52,8 @@ export const AllMessagesTab: React.FC<AllMessagesTabProps> = ({
       if (res.ok) {
         const data = await res.json();
         const serverMessages: VisitorMessage[] = data.messages || [];
-        setMessages(serverMessages);
+        // We do not setMessages here because the Firestore realtime listener handles it.
+        // setMessages(serverMessages);
         if (showLoadingState) {
           setFeedbackNotice('Messages refreshed');
           setTimeout(() => setFeedbackNotice(null), 2000);
