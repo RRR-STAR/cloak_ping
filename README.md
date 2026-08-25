@@ -61,6 +61,46 @@ The CloakPing dashboard is divided into specialized sections to manage your widg
 
 ---
 
+## 🛠️ Technology Stack & Specifications
+
+CloakPing is engineered using a modern TypeScript full-stack architecture with decoupled real-time push and cloud persistence services:
+
+### 🌐 Core Languages & Runtimes
+* **TypeScript** (`~5.8.2`): End-to-end static type safety spanning the React frontend, Express backend, and Firestore schemas.
+* **JavaScript (ES Modules & Vanilla JS)**: Powers the standalone, dependency-free, zero-overhead `/widget.js` embed script.
+* **Node.js** (`v22`): Server runtime for background processing, rate limiting, and HTTP push dispatching.
+* **HTML5 & Modern CSS3**: Semantics, responsive layouts, backdrop blur effects, and animations.
+
+### ⚛️ Frontend Framework & UI Libraries
+* **React 19** (`react`, `react-dom`): Powers the interactive client dashboard and state orchestration.
+* **Tailwind CSS v4** (`tailwindcss`, `@tailwindcss/vite`): Utility-first CSS engine for responsive styling, typography, and dark-mode themes.
+* **Motion** (`motion` / Framer Motion `v12`): Hardware-accelerated transitions, tab animations, and modal viewports.
+* **Lucide React** (`lucide-react`): Consistent, lightweight SVG icon system.
+* **node-qrcode** (`qrcode`): Real-time client-side generation of QR pairing codes.
+
+### ⚙️ Backend & Networking
+* **Express.js** (`express` `v4.21`): Lightweight HTTP server handling:
+  * Dynamic `/widget.js` bundle compilation and delivery
+  * Public `/p/:channelId` hosted ping landing page
+  * Secured `/api/dispatch` notification routing and rate-limiting
+* **CORS** (`cors`): Cross-Origin Resource Sharing handling for global cross-domain widget submissions.
+* **Native Node.js HTTPS Engine**: Direct socket-level TLS dispatch in `src/lib/ntfyHelper.ts` ensuring robust HTTP push transmission without undici/DNS latency anomalies.
+
+### 🗄️ Cloud Database & Authentication
+* **Firebase Firestore** (`firebase/firestore`): Cloud NoSQL database with real-time reactive snapshots (`onSnapshot`) for channels, messages, and settings.
+* **Firebase Auth** (`firebase/auth`): Secure authentication and session token management for dashboard owners.
+* **Firestore Security Rules** (`firestore.rules`): Row-level security rules enforcing owner data isolation.
+
+### 📲 Push Notification Infrastructure
+* **ntfy.sh (Decentralized HTTP Push Protocol)**: Open-source, decentralized pub-sub push notification engine routing alerts to iOS/Android lock screens with urgent priority headers and interactive reply actions.
+
+### 🔨 Build Tools & Developer Experience
+* **Vite 6** (`vite`, `@vitejs/plugin-react`): Next-gen frontend development server and bundler.
+* **esbuild** (`esbuild`): Bundles and compiles `server.ts` into a standalone CommonJS bundle (`dist/server.cjs`).
+* **tsx** (`tsx`): TypeScript execution engine for rapid server startup in development.
+
+---
+
 ## 🧑‍💻 Developer Guide: Architecture & Flow
 
 ### 🌊 Control Flow
