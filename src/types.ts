@@ -44,10 +44,3 @@ export interface VisitorMessage {
   userAgent?: string;
   deliveredToNtfy: boolean;
 }
-
-export interface DispatchResponse {
-  success: boolean;
-  messageId: string;
-  timestamp: number;
-  deliveredToPush: boolean;
-}

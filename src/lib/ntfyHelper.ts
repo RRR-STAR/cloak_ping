@@ -47,7 +47,7 @@ export interface TestPingResult {
  * undici/fetch DNS bugs in some cloud environments.
  */
 export function sendNtfyPush(serverUrl: string, payload: any): Promise<TestPingResult> {
-  return new Promise((resolve, reject) => {
+  return new Promise((resolve) => {
     let parsedUrl;
     try {
       parsedUrl = new URL(serverUrl);

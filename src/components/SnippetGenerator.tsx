@@ -3,17 +3,15 @@ import {
   Copy, 
   Check
 } from 'lucide-react';
-import { ChannelRecord, WidgetSettings } from '../types';
+import { ChannelRecord } from '../types';
 import { getPublicAppOrigin } from '../lib/urlHelper';
 
 interface SnippetGeneratorProps {
   channel: ChannelRecord;
-  onUpdateSettings: (newSettings: Partial<WidgetSettings>) => void;
 }
 
 export const SnippetGenerator: React.FC<SnippetGeneratorProps> = ({
   channel,
-  onUpdateSettings,
 }) => {
   const [copiedLink, setCopiedLink] = useState(false);
   const origin = getPublicAppOrigin();

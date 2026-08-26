@@ -26,14 +26,12 @@ export interface QrPairingModalProps {
   channel: ChannelRecord | null;
   onPairSuccess: () => void;
   onRefreshPairing: () => void;
-  onUpdateTopic: (newTopic: string) => Promise<void> | void;
 }
 
 export const QrPairingModal: React.FC<QrPairingModalProps> = ({
   channel,
   onPairSuccess,
   onRefreshPairing,
-  onUpdateTopic,
 }) => {
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [qrMode, setQrMode] = useState<'universal' | 'deeplink'>('universal');

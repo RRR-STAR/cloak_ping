@@ -269,7 +269,7 @@ async function startServer() {
   // 7. Public Dispatch Endpoint (Called by Website Widget or Embedded Script)
   // Receives visitor message -> Dispatches instant Push directly to ntfy.sh topic
   app.post("/api/dispatch", async (req, res) => {
-    const { channelId, senderName, senderEmail, message, pageUrl, customTopic } = req.body || {};
+    const { channelId, senderName, senderEmail, message, pageUrl } = req.body || {};
 
     if (!channelId || !message) {
       return res.status(400).json({ error: "Missing required message parameters (channelId and message)." });
@@ -411,13 +411,13 @@ async function startServer() {
   });
 
   // 9. Clear all messages for channel
-  app.delete("/api/channels/:channelId/messages", (req, res) => {
+  app.delete("/api/channels/:channelId/messages", (_req, res) => {
     res.json({ success: true, message: "Inbox cleared." });
   });
 
   // 10. Delete single message
   app.delete("/api/channels/:channelId/messages/:messageId", (req, res) => {
-    const { channelId, messageId } = req.params;
+    const { messageId } = req.params;
     res.json({ success: true, message: "Message deleted.", messageId });
   });
 
@@ -544,7 +544,7 @@ async function startServer() {
 
   // 12. Dynamic Embeddable Widget Script (`/widget.js`)
   // Any website owner can simply include <script src="https://.../widget.js" data-channel="ch_xyz" data-topic="cp_xyz" async></script>
-  app.get("/widget.js", (req, res) => {
+  app.get("/widget.js", (_req, res) => {
     res.setHeader("Content-Type", "application/javascript");
     res.setHeader("Access-Control-Allow-Origin", "*");
 
@@ -786,7 +786,7 @@ async function startServer() {
   } else {
     const distPath = path.join(process.cwd(), "dist");
     app.use(express.static(distPath) as any);
-    app.get("*", (req, res) => {
+    app.get("*", (_req, res) => {
       res.sendFile(path.join(distPath, "index.html"));
     });
   }

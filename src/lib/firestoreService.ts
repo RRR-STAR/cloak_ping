@@ -8,15 +8,9 @@ import {
   onSnapshot,
   query,
   where,
-  orderBy,
-  limit,
-  getDocFromServer
 } from "firebase/firestore";
 import { 
   signInWithPopup, 
-  signInWithEmailAndPassword,
-  createUserWithEmailAndPassword,
-  updateProfile,
   signOut as fbSignOut, 
   onAuthStateChanged, 
   User 
@@ -85,26 +79,12 @@ export function handleFirestoreError(error: unknown, operationType: OperationTyp
   throw new Error(JSON.stringify(errInfo));
 }
 
-/**
- * Tests live connection to the remote Firestore instance
- */
-export async function testFirestoreConnection() {
-  try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.warn("Firestore offline warning: Please verify your internet connection and Firebase configuration.");
-    }
-  }
-}
-
 // Authentication Helpers
 export async function signInWithGoogle(): Promise<User> {
   const result = await signInWithPopup(auth, googleProvider);
   const user = result.user;
   
   // Check and create initial user document in Firestore if not already present
-  const pathForUser = `users/${user.uid}`;
   const userDocRef = doc(db, "users", user.uid);
   
   try {

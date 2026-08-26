@@ -22,17 +22,11 @@ import {
 interface AllMessagesTabProps {
   channelId: string;
   channelName?: string;
-  isPaired: boolean;
-  ntfyTopic?: string;
-  ntfyServer?: string;
 }
 
 export const AllMessagesTab: React.FC<AllMessagesTabProps> = ({
   channelId,
   channelName,
-  isPaired,
-  ntfyTopic,
-  ntfyServer = 'https://ntfy.sh',
 }) => {
   const [messages, setMessages] = useState<VisitorMessage[]>([]);
   const [isRefreshing, setIsRefreshing] = useState(false);
@@ -50,8 +44,6 @@ export const AllMessagesTab: React.FC<AllMessagesTabProps> = ({
     try {
       const res = await fetch(`/api/channels/${channelId}/messages`);
       if (res.ok) {
-        const data = await res.json();
-        const serverMessages: VisitorMessage[] = data.messages || [];
         // We do not setMessages here because the Firestore realtime listener handles it.
         // setMessages(serverMessages);
         if (showLoadingState) {

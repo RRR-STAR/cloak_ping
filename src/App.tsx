@@ -8,7 +8,7 @@ import {
   CheckCircle2, 
   LogOut
 } from 'lucide-react';
-import { ChannelRecord, WidgetSettings } from './types';
+import { ChannelRecord } from './types';
 import { QrPairingModal } from './components/QrPairingModal';
 import { SnippetGenerator } from './components/SnippetGenerator';
 import { AllMessagesTab } from './components/AllMessagesTab';
@@ -65,7 +65,7 @@ function DashboardView({ user }: DashboardViewProps) {
   const [channels, setChannels] = useState<ChannelRecord[]>([]);
   const [activeChannel, setActiveChannel] = useState<ChannelRecord | null>(null);
   const [activeTab, setActiveTab] = useState<'overview' | 'messages' | 'snippet'>('overview');
-  const [loading, setLoading] = useState(true);
+  
 
   // Update dynamic page title according to tab
   useEffect(() => {
@@ -88,7 +88,6 @@ function DashboardView({ user }: DashboardViewProps) {
   // Ensures existing active push topics stored in database are never overwritten upon login/logout.
   const loadChannelData = async (targetId?: string) => {
     try {
-      setLoading(true);
       // 1. Fetch all existing channels for this user from Firestore
       const userChannels = await getUserChannelsFromFirestore(user.uid);
       
@@ -156,7 +155,6 @@ function DashboardView({ user }: DashboardViewProps) {
     } catch (err) {
       console.error('Error loading channel:', err);
     } finally {
-      setLoading(false);
     }
   };
 
@@ -191,55 +189,8 @@ function DashboardView({ user }: DashboardViewProps) {
     }
   };
 
-  const handleUpdateTopic = async (newTopic: string) => {
-    if (!activeChannel) return;
-    try {
-      const res = await fetch(`/api/channels/${activeChannel.channelId}/settings`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ntfyTopic: newTopic.trim() }),
-      });
-      if (res.ok) {
-        const updated = {
-          ...activeChannel,
-          ntfyTopic: newTopic.trim(),
-        };
-        setActiveChannel(updated);
-        setChannels((prev) => prev.map((c) => (c.channelId === updated.channelId ? updated : c)));
-        await saveChannelToFirestore(updated, user.uid);
-      }
-    } catch (err) {
-      console.error('Error updating topic:', err);
-    }
-  };
 
-  const handleUpdateSettings = async (newSettings: Partial<WidgetSettings>) => {
-    if (!activeChannel) return;
-    try {
-      const updated = {
-        ...activeChannel.widgetSettings,
-        ...newSettings,
-      };
-      const res = await fetch(`/api/channels/${activeChannel.channelId}/settings`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ widgetSettings: updated }),
-      });
-      if (res.ok) {
-        const updatedChannel = {
-          ...activeChannel,
-          widgetSettings: updated,
-        };
-        setActiveChannel(updatedChannel);
-        await saveChannelToFirestore(updatedChannel, user.uid);
-      }
-    } catch (err) {
-      console.error('Error updating settings:', err);
-    }
-  };
-
-  const isPaired = activeChannel?.status === 'active';
-
+  const isPaired = activeChannel?.status === "active";
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 font-sans flex flex-col selection:bg-emerald-500 selection:text-slate-950">
       
@@ -381,7 +332,6 @@ function DashboardView({ user }: DashboardViewProps) {
               channel={activeChannel}
               onPairSuccess={() => loadChannelData(activeChannel?.channelId)}
               onRefreshPairing={handleConfirmRevoke}
-              onUpdateTopic={handleUpdateTopic}
             />
           </div>
         )}
@@ -391,9 +341,6 @@ function DashboardView({ user }: DashboardViewProps) {
           <AllMessagesTab
             channelId={activeChannel.channelId}
             channelName={activeChannel.channelName}
-            isPaired={isPaired}
-            ntfyTopic={activeChannel.ntfyTopic}
-            ntfyServer={activeChannel.ntfyServer}
           />
         )}
 
@@ -401,7 +348,6 @@ function DashboardView({ user }: DashboardViewProps) {
         {activeTab === 'snippet' && activeChannel && (
           <SnippetGenerator
             channel={activeChannel}
-            onUpdateSettings={handleUpdateSettings}
           />
         )}
 
