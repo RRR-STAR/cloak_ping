@@ -13,6 +13,7 @@ import {
   signInWithPopup, 
   signOut as fbSignOut, 
   onAuthStateChanged, 
+  deleteUser,
   User 
 } from "firebase/auth";
 import { db, auth, googleProvider } from "./firebase";
@@ -270,4 +271,70 @@ export async function clearAllMessagesFromFirestore(channelId: string): Promise<
     console.warn(`Firestore clear messages error on ${pathForQuery}:`, err);
   }
 }
+
+/**
+ * Permanently deletes a user's account and all associated data from the database:
+ * 1. Queries and deletes all messages belonging to the user's channels.
+ * 2. Deletes all channel documents associated with the user in Firestore.
+ * 3. Deletes the user profile document from the `users` collection.
+ * 4. Deletes the Firebase Auth user record.
+ * 5. Performs a full sign out / logout.
+ */
+export async function deleteUserAccountAndData(user: User): Promise<void> {
+  const userId = user.uid;
+
+  try {
+    // 1. Fetch all channels associated with this user
+    const userChannels = await getUserChannelsFromFirestore(userId);
+
+    // 2. Delete messages for each user channel
+    for (const channel of userChannels) {
+      if (channel.channelId) {
+        await clearAllMessagesFromFirestore(channel.channelId);
+      }
+    }
+
+    // Also clear default channel format in case it exists separately
+    const defaultChannelId = `ch_${userId.substring(0, 8)}`;
+    await clearAllMessagesFromFirestore(defaultChannelId);
+
+    // 3. Delete each channel document from the 'channels' collection
+    for (const channel of userChannels) {
+      if (channel.channelId) {
+        try {
+          await deleteDoc(doc(db, "channels", channel.channelId));
+        } catch (err) {
+          console.warn(`Failed to delete channel doc ${channel.channelId}:`, err);
+        }
+      }
+    }
+    try {
+      await deleteDoc(doc(db, "channels", defaultChannelId));
+    } catch (_) {}
+
+    // 4. Delete the user profile document in the 'users' collection
+    try {
+      await deleteDoc(doc(db, "users", userId));
+    } catch (err) {
+      console.warn(`Failed to delete user document for ${userId}:`, err);
+    }
+
+    // 5. Delete the Firebase Authentication account
+    try {
+      await deleteUser(user);
+    } catch (authErr) {
+      // If token expired, auth delete may fail requiring reauth; we still log out cleanly
+      console.warn("Firebase Auth deleteUser note (user data was wiped, proceeding to logout):", authErr);
+    }
+
+    // 6. Sign out the user and clear session state
+    await signOutUser();
+  } catch (error) {
+    console.error("Critical error during account deletion:", error);
+    // Guarantee sign-out occurs regardless of partial failures
+    await signOutUser();
+    throw error;
+  }
+}
+
 

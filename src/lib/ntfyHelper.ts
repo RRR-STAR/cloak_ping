@@ -5,6 +5,7 @@
 
 import * as https from 'https';
 import * as http from 'http';
+import { HOSTED_PLATFORM_URL, getStoredBridgeUrl } from './urlHelper';
 
 /**
  * Generates a high-entropy cryptographically random topic ID
@@ -31,6 +32,29 @@ export function getNtfySubscribeUrl(topic: string, serverUrl = 'https://ntfy.sh'
 export function getNtfyAppDeepLink(topic: string, serverUrl = 'https://ntfy.sh'): string {
   const host = serverUrl.replace(/^https?:\/\//, '').replace(/\/+$/, '');
   return `ntfy://${host}/${topic}`;
+}
+
+/**
+ * Returns a universal, camera-friendly HTTPS pairing URL.
+ * Native iOS Camera (and standard QR readers) do not support raw custom schemes like `ntfy://`
+ * and will ignore them or fail to display a clickable banner.
+ * This universal link routes through our smart bridge page (e.g. GitHub Pages static bridge),
+ * which iOS Camera recognizes as a standard web link, then automatically prompts the user to launch the native ntfy app.
+ */
+export function getNtfyUniversalPairUrl(topic: string, serverUrl = 'https://ntfy.sh', origin = '', customBridgeUrl?: string): string {
+  const cleanServer = serverUrl && serverUrl !== 'https://ntfy.sh' ? `server=${encodeURIComponent(serverUrl)}` : '';
+  
+  // Check if a custom static bridge (e.g. GitHub Pages) is specified or stored
+  const bridge = (customBridgeUrl !== undefined ? customBridgeUrl : getStoredBridgeUrl()).trim().replace(/\/+$/, '');
+  if (bridge) {
+    const separator = bridge.includes('?') ? '&' : '?';
+    const serverQuery = cleanServer ? `&${cleanServer}` : '';
+    return `${bridge}${separator}topic=${encodeURIComponent(topic)}${serverQuery}`;
+  }
+
+  const baseOrigin = origin || (typeof window !== 'undefined' ? window.location.origin : '');
+  const serverParam = cleanServer ? `?${cleanServer}` : '';
+  return `${baseOrigin}/pair/${encodeURIComponent(topic)}${serverParam}`;
 }
 
 export interface TestPingResult {
@@ -107,12 +131,21 @@ export function sendNtfyPush(serverUrl: string, payload: any): Promise<TestPingR
 export async function sendTestNtfyPing(topic: string, serverUrl = 'https://ntfy.sh'): Promise<TestPingResult> {
   const cleanServer = serverUrl.replace(/\/+$/, '');
   try {
-    const payload = {
+    const payload: any = {
       topic,
       title: '🔔 CloakPing Device Connection Test',
       message: `🎉 Success! Your phone is subscribed to push topic "${topic}". Push notifications are active.`,
       priority: 5, // Priority 5 = Urgent/Max for loud sound and banner
       tags: ['bell', 'shield', 'tada'],
+      click: HOSTED_PLATFORM_URL, // Opens the hosted platform without sandbox cookie issues
+      actions: [
+        {
+          action: 'view',
+          label: 'Open CloakPing',
+          url: HOSTED_PLATFORM_URL,
+          clear: false,
+        }
+      ]
     };
 
     const res = await fetch(cleanServer, {

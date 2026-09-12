@@ -42,6 +42,9 @@ interface StoredMessage {
 // In-Memory Storage for fast, zero-friction execution
 const rateLimitMap = new Map<string, number[]>();
 
+// Hosted production platform URL (used for external mobile links and ntfy pushes to avoid Google sandbox cookie errors)
+const HOSTED_PLATFORM_URL = process.env.PUBLIC_APP_URL || "https://cloakping.ai.studio";
+
 function generateNtfyTopicId(channelId: string): string {
   const cleanId = channelId.replace(/[^a-zA-Z0-9]/g, '').substring(0, 8);
   const randomBytes = Math.random().toString(36).substring(2, 10) + Math.random().toString(36).substring(2, 10);
@@ -196,6 +199,15 @@ async function startServer() {
           message: messageBody,
           priority: 5, // Priority 5 = Urgent / Max Wakeup (vibrate + ring)
           tags: ["bell", "shield", "tada"],
+          click: HOSTED_PLATFORM_URL, // Opens the hosted platform without sandbox cookie validation issues
+          actions: [
+            {
+              action: "view",
+              label: "Open CloakPing",
+              url: HOSTED_PLATFORM_URL,
+              clear: false,
+            }
+          ]
         }),
       });
 
@@ -337,18 +349,22 @@ async function startServer() {
         message: messageBody,
         priority: 5, // Priority 5 = Max / Urgent (triggers high-priority lock-screen push and sound)
         tags: ["speech_balloon", "envelope", "lock"],
-      };
-
-      if (email && email.includes('@')) {
-        ntfyPayload.actions = [
-          {
+        click: HOSTED_PLATFORM_URL, // Opens the hosted platform without sandbox cookie validation issues
+        actions: [
+          ...(email && email.includes('@') ? [{
             action: "view",
             label: `Reply to ${email}`,
             url: `mailto:${encodeURIComponent(email)}?subject=${encodeURIComponent("Re: Message from Website")}`,
             clear: false,
-          },
-        ];
-      }
+          }] : []),
+          {
+            action: "view",
+            label: "Open CloakPing",
+            url: HOSTED_PLATFORM_URL,
+            clear: false,
+          }
+        ],
+      };
 
       console.log(`[ntfy Dispatch] Posting JSON payload to ${serverUrl} for topic "${targetTopic}"`);
       
@@ -541,6 +557,26 @@ async function startServer() {
       </html>
     `);
   });
+
+  // 11b. Universal Smart Pairing Bridge Redirect (`/pair/:topic` and `/connect/:topic`)
+  // Forwards incoming requests directly to the dedicated, standalone GitHub Pages bridge
+  // deployed at https://rrr-star.github.io/cloakping-bridge
+  const GITHUB_PAGES_BRIDGE_URL = "https://rrr-star.github.io/cloakping-bridge";
+
+  const handleUniversalPairingRoute = (req: any, res: any) => {
+    const topic = (req.params.topic || "").trim();
+    const serverUrl = ((req.query.server as string) || "https://ntfy.sh").trim();
+    
+    // Construct redirect to GitHub Pages with topic and optional custom server parameter
+    const serverParam = serverUrl && serverUrl !== "https://ntfy.sh" ? `&server=${encodeURIComponent(serverUrl)}` : "";
+    const redirectUrl = `${GITHUB_PAGES_BRIDGE_URL}/?topic=${encodeURIComponent(topic)}${serverParam}`;
+    
+    // Perform 302 temporary redirect to public bridge
+    res.redirect(302, redirectUrl);
+  };
+
+  app.get("/pair/:topic", handleUniversalPairingRoute);
+  app.get("/connect/:topic", handleUniversalPairingRoute);
 
   // 12. Dynamic Embeddable Widget Script (`/widget.js`)
   // Any website owner can simply include <script src="https://.../widget.js" data-channel="ch_xyz" data-topic="cp_xyz" async></script>

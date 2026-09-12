@@ -20,7 +20,14 @@ import {
   Zap
 } from 'lucide-react';
 import { ChannelRecord } from '../types';
-import { getNtfySubscribeUrl, getNtfyAppDeepLink, sendTestNtfyPing, TestPingResult } from '../lib/ntfyHelper';
+import { 
+  getNtfySubscribeUrl, 
+  getNtfyAppDeepLink, 
+  getNtfyUniversalPairUrl, 
+  sendTestNtfyPing, 
+  TestPingResult 
+} from '../lib/ntfyHelper';
+import { getPublicAppOrigin } from '../lib/urlHelper';
 
 export interface QrPairingModalProps {
   channel: ChannelRecord | null;
@@ -34,7 +41,8 @@ export const QrPairingModal: React.FC<QrPairingModalProps> = ({
   onRefreshPairing,
 }) => {
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
-  const [qrMode, setQrMode] = useState<'universal' | 'deeplink'>('universal');
+  // Default to 'deeplink' so scanning the QR code triggers the auto-redirect to the ntfy app
+  const [qrMode, setQrMode] = useState<'universal' | 'deeplink'>('deeplink');
   const [copiedTopic, setCopiedTopic] = useState(false);
   const [qrError, setQrError] = useState<string | null>(null);
 
@@ -55,10 +63,16 @@ export const QrPairingModal: React.FC<QrPairingModalProps> = ({
 
   const topic = channel?.ntfyTopic || (channel?.channelId ? `cp_${channel.channelId}` : '');
   const serverUrl = channel?.ntfyServer || 'https://ntfy.sh';
+  const origin = getPublicAppOrigin();
   const subscribeUrl = getNtfySubscribeUrl(topic, serverUrl);
   const appDeepLink = getNtfyAppDeepLink(topic, serverUrl);
 
-  const activeQrPayload = qrMode === 'universal' ? subscribeUrl : appDeepLink;
+  // Universal Pairing Bridge URL:
+  // Routes through smart bridge page to launch the native ntfy app
+  const universalAppPairUrl = getNtfyUniversalPairUrl(topic, serverUrl, origin);
+
+  // When 'deeplink' (ntfy App) is selected, use universalAppPairUrl to guarantee cross-device compatibility
+  const activeQrPayload = qrMode === 'universal' ? subscribeUrl : universalAppPairUrl;
 
   // Generate QR Code based on selected mode
   useEffect(() => {
@@ -129,7 +143,7 @@ export const QrPairingModal: React.FC<QrPairingModalProps> = ({
 
       ctx.fillStyle = '#94a3b8'; // slate-400
       ctx.font = '15px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
-      ctx.fillText('Scan with Google Lens, Camera, or ntfy app', width / 2, 98);
+      ctx.fillText('Scan with iPhone Camera, Android, or Google Lens', width / 2, 98);
 
       // Draw QR Image onto Canvas
       const img = new Image();
@@ -203,11 +217,12 @@ export const QrPairingModal: React.FC<QrPairingModalProps> = ({
           }
         } else if (navigator.share) {
           // Native share without file support
+          const targetUrl = qrMode === 'deeplink' ? universalAppPairUrl : subscribeUrl;
           try {
             await navigator.share({
               title: 'CloakPing Device Pairing QR',
-              text: `CloakPing topic: ${topic} - ${subscribeUrl}`,
-              url: subscribeUrl,
+              text: `CloakPing topic: ${topic} - ${targetUrl}`,
+              url: targetUrl,
             });
             setShareSuccess(true);
             setTimeout(() => setShareSuccess(false), 2500);
@@ -299,19 +314,19 @@ export const QrPairingModal: React.FC<QrPairingModalProps> = ({
         {/* Left Column: QR Code & Mode Selector */}
         <div className="flex flex-col items-center justify-center p-5 bg-slate-950 border border-slate-800 rounded-2xl shadow-inner w-full sm:w-80 shrink-0 space-y-4">
           
-          {/* Mode Tabs (2 toggles: Web Link & ntfy App) */}
+          {/* Mode Tabs (2 toggles: ntfy App & Web Link) */}
           <div className="grid grid-cols-2 gap-1 w-full bg-slate-900 p-1 rounded-xl text-[11px] font-medium text-slate-400">
             <button
               onClick={() => setQrMode('universal')}
               className={`py-1.5 rounded-lg transition text-center ${qrMode === 'universal' ? 'bg-emerald-600 text-white font-bold' : 'hover:text-slate-200'}`}
-              title="Standard Web Link (Camera / Browser)"
+              title="Standard Web Link (Browser / ntfy.sh)"
             >
               Web Link
             </button>
             <button
               onClick={() => setQrMode('deeplink')}
               className={`py-1.5 rounded-lg transition text-center ${qrMode === 'deeplink' ? 'bg-emerald-600 text-white font-bold' : 'hover:text-slate-200'}`}
-              title="ntfy App Deep Link"
+              title="Universal Smart Link (Auto-redirects to ntfy App on iPhone Camera & Android)"
             >
               ntfy App
             </button>
@@ -347,10 +362,12 @@ export const QrPairingModal: React.FC<QrPairingModalProps> = ({
             </div>
           </div>
 
-          <p className="text-[11px] text-slate-300 text-center font-medium flex items-center justify-center gap-1.5">
-            <Scan className="w-4 h-4 text-emerald-400 shrink-0" />
-            <span>Scan with google lens</span>
-          </p>
+          <div className="text-center space-y-1">
+            <p className="text-[11px] text-slate-300 font-medium flex items-center justify-center gap-1.5">
+              <Scan className="w-4 h-4 text-emerald-400 shrink-0" />
+              <span>Scan with iPhone Camera or Google Lens</span>
+            </p>
+          </div>
 
           {/* Share QR Code Image Button */}
           <button
@@ -434,7 +451,7 @@ export const QrPairingModal: React.FC<QrPairingModalProps> = ({
                 </div>
                 <div className="text-xs text-slate-300 space-y-0.5">
                   <p className="font-semibold text-slate-100">Scan QR Code or Enter Topic</p>
-                  <p className="text-slate-400">Scan the QR code with Google Lens or inside the ntfy app tap <strong>+</strong> and enter topic <code className="text-emerald-400 font-mono">{topic}</code>.</p>
+                  <p className="text-slate-400">Scan this QR code with your iPhone Camera, Android Camera, or Google Lens to instantly open ntfy (or tap <strong>+</strong> in the ntfy app and enter topic <code className="text-emerald-400 font-mono">{topic}</code>).</p>
                 </div>
               </div>
 
