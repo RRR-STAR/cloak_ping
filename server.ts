@@ -39,8 +39,18 @@ interface StoredMessage {
   deliveredToNtfy: boolean;
 }
 
-// In-Memory Storage for fast, zero-friction execution
+// In-Memory Storage for fast, zero-friction execution & Firestore cache fallback
 const rateLimitMap = new Map<string, number[]>();
+const channelCache = new Map<string, StoredChannel>();
+
+async function resolveChannel(channelId: string): Promise<StoredChannel | null> {
+  const fromDb = await getChannelFromFirestore(channelId);
+  if (fromDb) {
+    channelCache.set(channelId, fromDb as unknown as StoredChannel);
+    return fromDb as unknown as StoredChannel;
+  }
+  return channelCache.get(channelId) || null;
+}
 
 // Hosted production platform URL (used for external mobile links and ntfy pushes to avoid Google sandbox cookie errors)
 const HOSTED_PLATFORM_URL = process.env.PUBLIC_APP_URL || "https://cloakping.ai.studio";
@@ -69,7 +79,8 @@ async function startServer() {
       return res.status(400).json({ error: "Missing channelId" });
     }
 
-    const existing = await getChannelFromFirestore(channelId);
+    // Only query Firestore on the server if the client didn't already supply its existing ntfyTopic
+    const existing = ntfyTopic ? (channelCache.get(channelId) || null) : await resolveChannel(channelId);
     const finalTopic = ntfyTopic || existing?.ntfyTopic || generateNtfyTopicId(channelId);
     const updatedChannel: StoredChannel = {
       channelId,
@@ -92,14 +103,14 @@ async function startServer() {
       },
     };
 
-
+    channelCache.set(channelId, updatedChannel);
     res.json({ success: true, channel: updatedChannel });
   });
 
   // 2. Get Channel Details (Preserving topic if passed via query)
   app.get("/api/channels/:channelId", async (req, res) => {
     const requestedTopic = (req.query.ntfyTopic as string) || undefined;
-    let channel: any = await getChannelFromFirestore(req.params.channelId);
+    let channel: any = await resolveChannel(req.params.channelId);
 
     if (!channel) {
       // Initialize channel in memory
@@ -127,6 +138,7 @@ async function startServer() {
       channel.ntfyTopic = requestedTopic;
     }
 
+    channelCache.set(channel.channelId, channel);
     res.json({
       channelId: channel.channelId,
       channelName: channel.channelName,
@@ -142,7 +154,7 @@ async function startServer() {
 
   // 3. Update Channel Settings (Support setting custom topic)
   app.patch("/api/channels/:channelId/settings", async (req, res) => {
-    let channel: any = await getChannelFromFirestore(req.params.channelId);
+    let channel: any = await resolveChannel(req.params.channelId);
     if (!channel) {
       return res.status(404).json({ error: "Channel not found" });
     }
@@ -158,48 +170,46 @@ async function startServer() {
     }
 
     channel.lastActiveAt = Date.now();
+    channelCache.set(channel.channelId, channel);
     res.json({ success: true, channel });
   });
 
   // 4. Confirm Pairing / Device Link status
   app.post("/api/channels/:channelId/confirm-paired", async (req, res) => {
-    let channel: any = await getChannelFromFirestore(req.params.channelId);
+    let channel: any = await resolveChannel(req.params.channelId);
     if (!channel) return res.status(404).json({ error: "Channel not found" });
 
     channel.status = "active";
     channel.lastActiveAt = Date.now();
+    channelCache.set(channel.channelId, channel);
     res.json({ success: true, channel });
   });
 
-  // 5. Send Test Ping to Phone via ntfy (Dispatches high-urgency push with deep diagnostics)
+  // 5. Send Test Ping to Phone via ntfy (Supports client-dispatched sync & graceful 429 handling)
   app.post("/api/channels/:channelId/test-ping", async (req, res) => {
-    let channel: any = await getChannelFromFirestore(req.params.channelId);
+    let channel: any = await resolveChannel(req.params.channelId);
     if (!channel) return res.status(404).json({ error: "Channel not found" });
 
     const targetTopic = req.body?.customTopic || channel.ntfyTopic;
+    const clientDispatched = Boolean(req.body?.clientDispatched);
     let serverUrl = (req.body?.ntfyServer || channel.ntfyServer || "https://ntfy.sh").trim().replace(/\/+$/, '');
     if (!serverUrl.startsWith('http')) {
       serverUrl = `https://${serverUrl}`;
     }
 
     try {
-      // Send JSON payload to ntfy server (Clean UTF-8, High Priority 5 for immediate push)
-      const ntfyEndpoint = serverUrl;
-      const messageBody = `Your phone is linked to push topic "${targetTopic}" for "${channel.channelName}". Push notifications are active and ready!`;
+      let responseJson: any = req.body?.ntfyResponse || null;
 
-      console.log(`[ntfy Test Ping] Posting JSON to ${ntfyEndpoint} for topic ${targetTopic}`);
-      const response = await fetch(ntfyEndpoint, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
+      // Only perform server-side ntfy push if the browser hasn't already delivered it via client IP
+      if (!clientDispatched) {
+        const messageBody = `Your phone is linked to push topic "${targetTopic}" for "${channel.channelName}". Push notifications are active and ready!`;
+        // Omit `click` so tapping the notification opens the installed ntfy app directly
+        const testPayload = {
           topic: targetTopic,
           title: "🔔 CloakPing Device Test Alert",
           message: messageBody,
           priority: 5, // Priority 5 = Urgent / Max Wakeup (vibrate + ring)
           tags: ["bell", "shield", "tada"],
-          click: HOSTED_PLATFORM_URL, // Opens the hosted platform without sandbox cookie validation issues
           actions: [
             {
               action: "view",
@@ -208,25 +218,31 @@ async function startServer() {
               clear: false,
             }
           ]
-        }),
-      });
+        };
 
-      const responseText = await response.text();
-      let responseJson: any = null;
-      try {
-        responseJson = JSON.parse(responseText);
-      } catch (e) {
-        responseJson = { raw: responseText };
-      }
+        console.log(`[ntfy Test Ping] Posting JSON to ${serverUrl} for topic ${targetTopic}`);
+        const pushRes = await sendNtfyPush(serverUrl, testPayload);
 
-      if (!response.ok) {
-        throw new Error(`ntfy returned HTTP ${response.status}: ${responseText}`);
+        // Handle upstream rate-limiting (e.g. ntfy.sh HTTP 429 shared IP quota) gracefully without throwing 500
+        if (!pushRes.success) {
+          console.warn(`[ntfy Test Ping] Upstream delivery returned status ${pushRes.status}: ${pushRes.error}`);
+          return res.status(200).json({
+            success: false,
+            status: pushRes.status || 502,
+            quotaReached: Boolean(pushRes.quotaReached || pushRes.status === 429),
+            error: pushRes.error || "Upstream ntfy server rejected the test push.",
+            topic: targetTopic,
+            serverUrl,
+          });
+        }
+
+        responseJson = pushRes.responsePayload;
       }
 
       channel.status = "active";
       channel.lastActiveAt = Date.now();
 
-      // Record test ping as a message in the channel message queue
+      // Record verified test ping in the channel's persistent Firestore message log
       const testMsgId = `msg_test_${Math.random().toString(36).substring(2, 10)}_${Date.now()}`;
       const storedTestMsg: StoredMessage = {
         id: testMsgId,
@@ -240,13 +256,11 @@ async function startServer() {
         deliveredToNtfy: true,
       };
 
-      // Store in memory queue (legacy fallback)
-
-      // Save message persistently to Firestore (so UI can see it)
       await postMessageToFirestore(storedTestMsg as any);
 
       res.json({ 
         success: true, 
+        deliveredVia: clientDispatched ? "client" : "server",
         message: "Test alert dispatched to ntfy.sh successfully!",
         topic: targetTopic,
         serverUrl,
@@ -256,20 +270,26 @@ async function startServer() {
         appDeepLink: `ntfy://${serverUrl.replace(/^https?:\/\//, '')}/${targetTopic}`
       });
     } catch (err: any) {
-      console.error("Test ping error:", err);
-      res.status(500).json({ error: err.message || "Failed to dispatch test ping." });
+      console.warn("[ntfy Test Ping] Unexpected handler warning:", err?.message || err);
+      res.status(200).json({
+        success: false,
+        error: err?.message || "Failed to process test ping.",
+        topic: targetTopic,
+        serverUrl,
+      });
     }
   });
 
   // 6. Revoke Channel / Generate Fresh Topic
   app.post("/api/channels/:channelId/revoke", async (req, res) => {
-    let channel = await getChannelFromFirestore(req.params.channelId);
+    let channel = await resolveChannel(req.params.channelId);
     if (!channel) return res.status(404).json({ error: "Channel not found" });
 
     // Generate a fresh secret topic so previous subscribers stop receiving alerts
     channel.ntfyTopic = generateNtfyTopicId(channel.channelId);
     channel.status = "pending_pair";
     channel.lastActiveAt = Date.now();
+    channelCache.set(channel.channelId, channel);
 
     res.json({
       success: true,
@@ -289,7 +309,7 @@ async function startServer() {
 
     // 1. Resolve Channel Record from Firestore or in-memory fallback
     const cleanChannelId = (channelId || '').trim();
-    let channel: any = await getChannelFromFirestore(cleanChannelId);
+    let channel: any = await resolveChannel(cleanChannelId);
 
     if (!channel) {
       return res.status(404).json({ error: `Channel "${cleanChannelId}" not found or inactive.` });
@@ -331,8 +351,10 @@ async function startServer() {
     };
 
     let deliveredToNtfy = false;
+    let ntfyQuotaReached = false;
     let ntfyDetails: any = null;
     let ntfyErrorMsg = "";
+    let ntfyPayloadForRelay: any = null;
 
     // 3. Dispatch to ntfy Topic via Direct JSON HTTP Push (Priority 5 = Max/Urgent notification)
     // Note: All notification metadata (title with emojis, tags, priority) MUST reside in the JSON body
@@ -343,13 +365,13 @@ async function startServer() {
           ? `"${storedMsg.message}"\n\n✉️ Reply to: ${email}\n🌐 Page: ${storedMsg.pageUrl}`
           : `"${storedMsg.message}"\n\n🌐 Page: ${storedMsg.pageUrl}`;
 
+      // Omit `click` so tapping the notification opens the installed ntfy app directly to read the message
       const ntfyPayload: any = {
         topic: targetTopic,
         title: messageTitle,
         message: messageBody,
         priority: 5, // Priority 5 = Max / Urgent (triggers high-priority lock-screen push and sound)
         tags: ["speech_balloon", "envelope", "lock"],
-        click: HOSTED_PLATFORM_URL, // Opens the hosted platform without sandbox cookie validation issues
         actions: [
           ...(email && email.includes('@') ? [{
             action: "view",
@@ -366,6 +388,7 @@ async function startServer() {
         ],
       };
 
+      ntfyPayloadForRelay = ntfyPayload;
       console.log(`[ntfy Dispatch] Posting JSON payload to ${serverUrl} for topic "${targetTopic}"`);
       
       const pushRes = await sendNtfyPush(serverUrl, ntfyPayload);
@@ -374,12 +397,13 @@ async function startServer() {
         storedMsg.deliveredToNtfy = true;
         ntfyDetails = pushRes.responsePayload;
       } else {
+        ntfyQuotaReached = Boolean(pushRes.quotaReached || pushRes.status === 429);
         ntfyErrorMsg = pushRes.error || "Unknown push error";
-        console.warn("[ntfy Dispatch Error]:", pushRes.error);
+        console.warn("[ntfy Dispatch Warning]:", pushRes.error);
       }
     } catch (err: any) {
       ntfyErrorMsg = err.message || "Unknown push exception";
-      console.error("[ntfy Dispatch Exception]:", err.message);
+      console.warn("[ntfy Dispatch Exception]:", err.message);
     }
     
     // 4. Save message persistently to Firestore (so owner dashboard updates in real-time)
@@ -394,19 +418,25 @@ async function startServer() {
       deliveredToNtfy: storedMsg.deliveredToNtfy,
     });
 
-    // 5. If push delivery failed, notify caller clearly
+    // 5. If server-side push hit shared Cloud IP quota (429) or failed, return 200 with clientRelay
+    // so the visitor's browser can deliver the push directly via their own IP while inbox backup is safe.
     if (!deliveredToNtfy) {
-      return res.status(502).json({
-        success: false,
-        error: `Message saved to dashboard inbox, but push failed: ${ntfyErrorMsg}`,
+      return res.status(200).json({
+        success: true,
+        savedToInbox: true,
         messageId: storedMsg.id,
+        timestamp: storedMsg.timestamp,
         deliveredToPush: false,
+        quotaReached: ntfyQuotaReached,
+        pushWarning: ntfyErrorMsg,
         topic: targetTopic,
+        clientRelay: ntfyPayloadForRelay ? { serverUrl, payload: ntfyPayloadForRelay } : undefined,
       });
     }
 
     res.json({
       success: true,
+      savedToInbox: true,
       messageId: storedMsg.id,
       timestamp: storedMsg.timestamp,
       deliveredToPush: deliveredToNtfy,
@@ -417,7 +447,7 @@ async function startServer() {
 
   // 8. Fetch Messages for Channel
   app.get("/api/channels/:channelId/messages", async (req, res) => {
-    let channel: any = await getChannelFromFirestore(req.params.channelId);
+    let channel: any = await resolveChannel(req.params.channelId);
     const messages = [];
     res.json({
       messages,
@@ -442,8 +472,8 @@ async function startServer() {
   app.get("/p/:channelId", async (req, res) => {
     const { channelId } = req.params;
     
-    // 1. Fetch channel at runtime from Database
-    let channel: any = await getChannelFromFirestore(channelId);
+    // 1. Fetch channel at runtime from Database or memory cache
+    let channel: any = await resolveChannel(channelId);
 
     if (!channel) {
       return res.status(404).send(`
@@ -530,10 +560,24 @@ async function startServer() {
                 })
               });
               const data = await res.json();
-              if (res.ok) {
+              if (res.ok && data.success !== false) {
+                let pushDelivered = Boolean(data.deliveredToPush);
+                // Fallback to direct client-IP relay if server shared IP hit ntfy quota
+                if (!pushDelivered && data.clientRelay && data.clientRelay.serverUrl) {
+                  try {
+                    const relayRes = await fetch(data.clientRelay.serverUrl, {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify(data.clientRelay.payload)
+                    });
+                    if (relayRes.ok) pushDelivered = true;
+                  } catch (_e) {}
+                }
                 status.className = 'status success';
                 status.style.display = 'block';
-                status.innerText = '✓ Alert delivered directly to phone!';
+                status.innerText = pushDelivered
+                  ? '✓ Alert delivered directly to phone!'
+                  : '✓ Message delivered to secure inbox!';
                 btn.innerText = 'Sent Successfully';
                 document.getElementById('pingForm').reset();
                 setTimeout(() => {
@@ -790,8 +834,23 @@ async function startServer() {
         throw new Error(data.error || 'Failed to dispatch push notification.');
       }
 
+      let pushDelivered = Boolean(data.deliveredToPush);
+      // Fallback to direct browser relay if shared cloud IP reached ntfy daily limit
+      if (!pushDelivered && data.clientRelay && data.clientRelay.serverUrl) {
+        try {
+          const relayRes = await fetch(data.clientRelay.serverUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(data.clientRelay.payload)
+          });
+          if (relayRes.ok) pushDelivered = true;
+        } catch (_e) {}
+      }
+
       status.style.color = '#10b981';
-      status.textContent = '✓ Delivered instantly to owner phone!';
+      status.textContent = pushDelivered
+        ? '✓ Delivered instantly to owner phone!'
+        : '✓ Delivered to owner secure inbox!';
       form.reset();
       setTimeout(function() {
         modal.classList.remove('cp-open');

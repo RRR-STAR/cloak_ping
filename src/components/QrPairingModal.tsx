@@ -250,7 +250,30 @@ export const QrPairingModal: React.FC<QrPairingModalProps> = ({
     setShowDiagnostics(true);
 
     try {
-      // First attempt backend test ping endpoint
+      // 1. Dispatch directly from the user's browser first so ntfy.sh evaluates the user's
+      // personal IP quota rather than the shared Cloud Run outbound NAT IP quota (HTTP 429).
+      const clientRes = await sendTestNtfyPing(topic, serverUrl);
+
+      if (clientRes.success) {
+        // Sync verified status & record the test message in Firestore without triggering another ntfy push
+        await fetch(`/api/channels/${channel.channelId}/test-ping`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            customTopic: topic,
+            ntfyServer: serverUrl,
+            clientDispatched: true,
+            ntfyResponse: clientRes.responsePayload,
+          }),
+        }).catch(() => null);
+
+        setDiagnosticResult(clientRes);
+        onPairSuccess();
+        return;
+      }
+
+      // 2. If direct browser request was blocked (e.g. strict firewall/extension) or failed,
+      // fall back to the backend relay (which also uses NTFY_TOKEN if configured).
       const res = await fetch(`/api/channels/${channel.channelId}/test-ping`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -258,24 +281,33 @@ export const QrPairingModal: React.FC<QrPairingModalProps> = ({
       });
 
       const data = await res.json();
-      if (res.ok) {
+      if (res.ok && data.success) {
         setDiagnosticResult({
           success: true,
           status: 200,
+          deliveredVia: 'server',
           topic,
           serverUrl,
           responsePayload: data.ntfyResponse || data,
         });
         onPairSuccess();
       } else {
-        // Fallback to direct client ping
-        const clientRes = await sendTestNtfyPing(topic, serverUrl);
-        setDiagnosticResult(clientRes);
+        setDiagnosticResult({
+          success: false,
+          status: data?.status || clientRes.status,
+          quotaReached: Boolean(clientRes.quotaReached || data?.quotaReached),
+          deliveredVia: data?.status ? 'server' : 'client',
+          topic,
+          serverUrl,
+          error: data?.error || clientRes.error || 'Unable to deliver test alert.',
+        });
       }
-    } catch (err: any) {
-      // Direct client fallback
-      const clientRes = await sendTestNtfyPing(topic, serverUrl);
-      setDiagnosticResult(clientRes);
+    } catch (_err: any) {
+      const fallbackRes = await sendTestNtfyPing(topic, serverUrl);
+      setDiagnosticResult(fallbackRes);
+      if (fallbackRes.success) {
+        onPairSuccess();
+      }
     } finally {
       setSendingTestPing(false);
     }
@@ -513,9 +545,15 @@ export const QrPairingModal: React.FC<QrPairingModalProps> = ({
                 <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
                   diagnosticResult.success 
                     ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30' 
-                    : 'bg-rose-500/20 text-rose-400 border border-rose-500/30'
+                    : diagnosticResult.quotaReached
+                      ? 'bg-amber-500/20 text-amber-400 border border-amber-500/30'
+                      : 'bg-rose-500/20 text-rose-400 border border-rose-500/30'
                 }`}>
-                  {diagnosticResult.success ? 'HTTP 200 - DISPATCHED' : 'FAILED'}
+                  {diagnosticResult.success
+                    ? 'HTTP 200 - DISPATCHED'
+                    : diagnosticResult.quotaReached
+                      ? 'HTTP 429 - QUOTA REACHED'
+                      : 'FAILED'}
                 </span>
               </div>
 
@@ -523,11 +561,16 @@ export const QrPairingModal: React.FC<QrPairingModalProps> = ({
                 <p>• Endpoint: <span className="text-slate-400">{diagnosticResult.serverUrl}</span></p>
                 <p>• Push Topic: <span className="text-emerald-400">{diagnosticResult.topic}</span></p>
                 <p>• Priority: <span className="text-amber-400">5 (Urgent / Max Wakeup)</span></p>
+                {diagnosticResult.deliveredVia && diagnosticResult.success && (
+                  <p>• Route: <span className="text-emerald-400">{diagnosticResult.deliveredVia === 'client' ? 'Direct Client Relay (Dedicated IP)' : 'Cloud Server Relay'}</span></p>
+                )}
                 {diagnosticResult.responsePayload?.id && (
                   <p>• ntfy Message ID: <span className="text-blue-400">{diagnosticResult.responsePayload.id}</span></p>
                 )}
                 {diagnosticResult.error && (
-                  <p className="text-rose-400">• Error: {diagnosticResult.error}</p>
+                  <p className={diagnosticResult.quotaReached ? 'text-amber-300 leading-relaxed pt-1' : 'text-rose-400'}>
+                    • Notice: {diagnosticResult.error}
+                  </p>
                 )}
               </div>
 

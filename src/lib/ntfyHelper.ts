@@ -5,7 +5,7 @@
 
 import * as https from 'https';
 import * as http from 'http';
-import { HOSTED_PLATFORM_URL, getStoredBridgeUrl } from './urlHelper';
+import { HOSTED_PLATFORM_URL, getStoredBridgeUrl } from './urlHelper.ts';
 
 /**
  * Generates a high-entropy cryptographically random topic ID
@@ -60,6 +60,8 @@ export function getNtfyUniversalPairUrl(topic: string, serverUrl = 'https://ntfy
 export interface TestPingResult {
   success: boolean;
   status?: number;
+  quotaReached?: boolean;
+  deliveredVia?: 'client' | 'server';
   topic: string;
   serverUrl: string;
   responsePayload?: any;
@@ -67,10 +69,30 @@ export interface TestPingResult {
 }
 
 /**
+ * Formats upstream ntfy HTTP error responses into user-friendly diagnostics
+ * and detects HTTP 429 (code 42908) daily IP quota exhaustion.
+ */
+export function formatNtfyError(status: number | undefined, parsed: any, rawBody: string): { error: string; quotaReached: boolean } {
+  const isQuota = status === 429 || parsed?.code === 42908 || parsed?.http === 429;
+  if (isQuota) {
+    return {
+      quotaReached: true,
+      error: 'Daily free message quota reached on ntfy.sh for this IP (HTTP 429). Visitor messages still save to your dashboard inbox; quota resets automatically or can be lifted with an ntfy token / custom server.',
+    };
+  }
+
+  const upstreamMsg = parsed?.error || rawBody || 'Unexpected upstream response';
+  return {
+    quotaReached: false,
+    error: status ? `HTTP ${status}: ${upstreamMsg}` : String(upstreamMsg),
+  };
+}
+
+/**
  * Sends a notification via ntfy using the native https module to bypass 
  * undici/fetch DNS bugs in some cloud environments.
  */
-export function sendNtfyPush(serverUrl: string, payload: any): Promise<TestPingResult> {
+export function sendNtfyPush(serverUrl: string, payload: any, authToken?: string): Promise<TestPingResult> {
   return new Promise((resolve) => {
     let parsedUrl;
     try {
@@ -79,32 +101,56 @@ export function sendNtfyPush(serverUrl: string, payload: any): Promise<TestPingR
       return resolve({ success: false, topic: payload.topic, serverUrl, error: "Invalid URL: " + serverUrl });
     }
     
-    // We only support https for secure pushes
+    // We only support https for secure pushes (http allowed for local/self-hosted relays)
     const client = parsedUrl.protocol === 'http:' ? http : https;
 
     const data = JSON.stringify(payload);
+    const resolvedToken = (authToken || (typeof process !== 'undefined' ? process.env?.NTFY_TOKEN : '') || '').trim();
+    const headers: Record<string, string | number> = {
+      'Content-Type': 'application/json',
+      'Accept': 'application/json',
+      'Content-Length': Buffer.byteLength(data),
+      'User-Agent': 'CloakPing/1.0 (Node.js/Https)',
+    };
+
+    // Attach bearer token if configured to bypass shared cloud IP rate limits
+    if (resolvedToken) {
+      headers['Authorization'] = `Bearer ${resolvedToken}`;
+    }
     
     const req = client.request({
       hostname: parsedUrl.hostname,
       port: parsedUrl.port || (parsedUrl.protocol === 'https:' ? 443 : 80),
       path: parsedUrl.pathname + parsedUrl.search,
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Accept': 'application/json',
-        'Content-Length': Buffer.byteLength(data),
-        'User-Agent': 'CloakPing/1.0 (Node.js/Https)'
-      }
+      headers,
     }, (res: any) => {
       let body = '';
       res.on('data', (chunk: any) => body += chunk);
       res.on('end', () => {
-        let parsed = null;
+        let parsed: any = null;
         try { parsed = JSON.parse(body); } catch(e) { parsed = { text: body }; }
         if (res.statusCode >= 200 && res.statusCode < 300) {
-          resolve({ success: true, status: res.statusCode, topic: payload.topic, serverUrl, responsePayload: parsed });
+          resolve({
+            success: true,
+            status: res.statusCode,
+            deliveredVia: 'server',
+            topic: payload.topic,
+            serverUrl,
+            responsePayload: parsed,
+          });
         } else {
-          resolve({ success: false, status: res.statusCode, topic: payload.topic, serverUrl, error: `HTTP ${res.statusCode}: ${body}` });
+          const formatted = formatNtfyError(res.statusCode, parsed, body);
+          resolve({
+            success: false,
+            status: res.statusCode,
+            quotaReached: formatted.quotaReached,
+            deliveredVia: 'server',
+            topic: payload.topic,
+            serverUrl,
+            responsePayload: parsed,
+            error: formatted.error,
+          });
         }
       });
     });
@@ -126,18 +172,20 @@ export function sendNtfyPush(serverUrl: string, payload: any): Promise<TestPingR
 }
 
 /**
- * Sends a test ping notification to the user's phone via ntfy
+ * Sends a test ping notification directly from the user's browser to ntfy.
+ * Running client-side uses the user's residential IP rather than shared cloud egress IPs,
+ * avoiding shared datacenter HTTP 429 quota limits.
  */
 export async function sendTestNtfyPing(topic: string, serverUrl = 'https://ntfy.sh'): Promise<TestPingResult> {
   const cleanServer = serverUrl.replace(/\/+$/, '');
   try {
+    // Omit `click` so tapping the notification opens the installed ntfy app directly to the topic
     const payload: any = {
       topic,
       title: '🔔 CloakPing Device Connection Test',
       message: `🎉 Success! Your phone is subscribed to push topic "${topic}". Push notifications are active.`,
       priority: 5, // Priority 5 = Urgent/Max for loud sound and banner
       tags: ['bell', 'shield', 'tada'],
-      click: HOSTED_PLATFORM_URL, // Opens the hosted platform without sandbox cookie issues
       actions: [
         {
           action: 'view',
@@ -168,23 +216,29 @@ export async function sendTestNtfyPing(topic: string, serverUrl = 'https://ntfy.
       return {
         success: true,
         status: res.status,
+        deliveredVia: 'client',
         topic,
         serverUrl: cleanServer,
         responsePayload: parsed,
       };
     } else {
+      const formatted = formatNtfyError(res.status, parsed, resText);
       return {
         success: false,
         status: res.status,
+        quotaReached: formatted.quotaReached,
+        deliveredVia: 'client',
         topic,
         serverUrl: cleanServer,
-        error: `Server responded with ${res.status}: ${resText}`,
+        responsePayload: parsed,
+        error: formatted.error,
       };
     }
   } catch (err: any) {
-    console.error('Failed to send direct test ntfy ping:', err);
+    console.warn('Direct browser test ntfy ping failed, falling back to relay:', err);
     return {
       success: false,
+      deliveredVia: 'client',
       topic,
       serverUrl: cleanServer,
       error: err.message || 'Network error connecting to ntfy.sh',
